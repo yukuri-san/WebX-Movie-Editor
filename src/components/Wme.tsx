@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { createStore, get as idbGet, set as idbSet } from 'idb-keyval'
 import {
-  YmmProject, YmmItem, YmmSerifItem, YmmCharaItem, YmmAudioItem, YmmKeyframe,
+  YmmProject, YmmItem, YmmSerifItem, YmmCharaItem, YmmAudioItem, YmmKeyframe, YmmCharaDef,
   createProject, projectDuration, activeItems, frameSize, ymmUid, mouthOpenAt, evalItemPos,
 } from '../lib/ymm'
 import { synthesizeYukkuri, AQ1_VOICES, AQ1_LABEL, AQ2_VOICES } from '../lib/yukkuri'
@@ -201,6 +201,9 @@ export default function Wme() {
   const [assetTick, setAssetTick] = useState(0)
   const [exporting, setExporting] = useState<number | null>(null) // 0..1 進捗 / null は未実行
   const [psdModalOpen, setPsdModalOpen] = useState(false) // PSD設定の別ウィンドウ表示
+  const [importOpen, setImportOpen] = useState(false)
+  const [ymmFiles, setYmmFiles] = useState<{ id: string; name: string; rows: { charId: string; text: string }[] }[]>([])
+  const csvInputRef = useRef<HTMLInputElement>(null)
   // プレビューの別ウィンドウ化（ポップアウト）
   const [popContainer, setPopContainer] = useState<HTMLElement | null>(null)
   const popWinRef = useRef<Window | null>(null)
@@ -612,6 +615,115 @@ export default function Wme() {
     setStatusMsg('アイテムを分割しました')
   }
 
+
+  type SerifRow = { name: string; text: string; voiceId?: string; speed?: number; pitch?: number }
+  const parseCsvRows = (text: string): string[][] => {
+    const rows: string[][] = []
+    let row: string[] = []
+    let field = ''
+    let inQuotes = false
+    const src = text.replace(/^\uFEFF/, '')
+    for (let i = 0; i < src.length; i++) {
+      const c = src[i]
+      if (inQuotes) {
+        if (c === '"') {
+          if (src[i + 1] === '"') { field += '"'; i++ } else inQuotes = false
+        } else field += c
+      } else if (c === '"') {
+        inQuotes = true
+      } else if (c === ',') {
+        row.push(field); field = ''
+      } else if (c === '\n' || c === '\r') {
+        if (c === '\r' && src[i + 1] === '\n') i++
+        row.push(field); field = ''
+        rows.push(row); row = []
+      } else field += c
+    }
+    if (field !== '' || row.length > 0) { row.push(field); rows.push(row) }
+    return rows
+  }
+  /** セリフ行を再生ヘッド位置から順に自動配置する（CSV・YVM・YMM4辞書 共通）。
+      音声を1つずつ生成し、実測の長さでアイテムを追加していくので、空白や重なりができない。 */
+  const importSerifRows = async (rows: SerifRow[], label: string) => {
+    const valid = rows.filter((r) => r.text && r.text.trim())
+    if (valid.length === 0) { setStatusMsg('取り込めるセリフがありませんでした'); return }
+    const palette = ['#e60012', '#2f6fd0', '#1f9d55', '#e8930c', '#8b5cf6', '#ec4899']
+    const voices = ['f1', 'f2', 'm1', 'm2']
+    const charas = [...project.charas]
+    const findOrCreate = (name: string, v: SerifRow): YmmCharaDef => {
+      const nm = (name || '').trim() || 'キャラ'
+      const found = charas.find((c) => c.name === nm)
+      if (found) return found
+      const nc: YmmCharaDef = { id: ymmUid(), name: nm, voiceId: v.voiceId ?? voices[charas.length % voices.length], speed: v.speed ?? 100, pitch: v.pitch ?? 100, intonation: 100, color: palette[charas.length % palette.length], expressions: { '通常': [] } }
+      charas.push(nc)
+      return nc
+    }
+    const resolved = valid.map((r) => ({ r, ch: findOrCreate(r.name, r) }))
+    if (charas.length !== project.charas.length) setProject((p) => ({ ...p, charas }))
+    setImportOpen(false)
+    let t = Math.round(time * 10) / 10
+    let okCount = 0
+    let failCount = 0
+    for (let i = 0; i < resolved.length; i++) {
+      const { r, ch } = resolved[i]
+      const speed = r.speed ?? ch.speed ?? 100
+      const voiceId = r.voiceId ?? ch.voiceId
+      const pitch = r.pitch ?? ch.pitch
+      const text = r.text.trim()
+      const id = ymmUid()
+      let len = Math.max(1.2, Math.min(15, Math.round(text.length * 0.15 * (100 / Math.max(40, speed)) * 10) / 10))
+      let audioKey: string | null = null
+      setStatusMsg(`音声を生成中…（${i + 1}/${resolved.length}）${text.slice(0, 18)}`)
+      try {
+        const { wav, seconds } = await synthesizeYukkuri(text, { voiceId, speed, pitch, intonation: ch.intonation ?? 100, koeEdit: null })
+        audioKey = `audio_${id}`
+        await idbSet(audioKey, wav.buffer as ArrayBuffer, assetStore)
+        buffersRef.current.delete(audioKey)
+        len = Math.max(0.5, Math.ceil(seconds * 10) / 10)
+        okCount++
+      } catch { failCount++ }
+      const item = { id, start: t, layer: 1, kind: 'serif', length: len, charId: ch.id, text, koeEdit: null, voiceId, speed, pitch, intonation: ch.intonation ?? 100, audioKey, showSubtitle: true } satisfies YmmSerifItem
+      setProject((p) => ({ ...p, items: [...p.items, item] }))
+      t = Math.round((t + len + 0.1) * 10) / 10
+    }
+    setStatusMsg(`${label}：${resolved.length}件のセリフを配置しました（音声生成 ${okCount}件${failCount > 0 ? `・失敗 ${failCount}件は目安の長さで配置` : ''}）`)
+  }
+  const importCsvText = (text: string, label: string) => {
+    const rows: SerifRow[] = []
+    if (text.includes(',')) {
+      for (const cols of parseCsvRows(text)) {
+        if (cols.every((c) => !c.trim())) continue
+        if (cols.length >= 2) rows.push({ name: cols[0], text: cols[1] })
+        else if (cols[0].trim()) rows.push({ name: '', text: cols[0] })
+      }
+    } else {
+      for (const line of text.split(/\r?\n/)) if (line.trim()) rows.push({ name: '', text: line })
+    }
+    void importSerifRows(rows, label)
+  }
+  const importFromYvm = () => {
+    try {
+      const raw = localStorage.getItem('webx-yvm-v1')
+      if (!raw) { setStatusMsg('ゆっくりボイスメーカーの保存データが見つかりませんでした'); return }
+      const d = JSON.parse(raw) as { chars?: { id: string; name: string; voice: string; speed: number; pitch: number }[]; lines?: { charId: string; text: string }[] }
+      const chars = d.chars ?? []
+      const rows: SerifRow[] = (d.lines ?? []).map((l) => {
+        const c = chars.find((x) => x.id === l.charId)
+        return { name: c?.name ?? '', text: l.text, voiceId: c?.voice, speed: c?.speed, pitch: c?.pitch }
+      })
+      void importSerifRows(rows, 'ゆっくりボイスメーカー')
+    } catch { setStatusMsg('ゆっくりボイスメーカーのデータを読み込めませんでした') }
+  }
+  const openImport = () => {
+    setImportOpen(true)
+    void (async () => {
+      try {
+        const files = await idbGet('files', createStore('webx-ymm-db', 'kv')) as { id: string; name: string; rows: { charId: string; text: string }[] }[] | undefined
+        setYmmFiles(Array.isArray(files) ? files : [])
+      } catch { setYmmFiles([]) }
+    })()
+  }
+
   const addItem = (kind: YmmItem['kind']) => {
     const start = Math.round(time * 10) / 10
     const base = { id: ymmUid(), start, layer: 1 }
@@ -715,7 +827,13 @@ export default function Wme() {
       const key = `audio_${it.id}`
       await idbSet(key, wav.buffer as ArrayBuffer, assetStore)
       buffersRef.current.delete(key)
-      patchItem(it.id, { audioKey: key, length: Math.max(0.5, Math.ceil(seconds * 10) / 10) })
+      const newLen = Math.max(0.5, Math.ceil(seconds * 10) / 10)
+      const delta = Math.round((newLen - it.length) * 10) / 10
+      patchItem(it.id, { audioKey: key, length: newLen })
+      if (delta !== 0) {
+        const oldEnd = it.start + it.length
+        setProject((p) => ({ ...p, items: p.items.map((x) => (x.id !== it.id && x.layer === it.layer && x.start >= oldEnd - 0.001 ? { ...x, start: Math.max(0, Math.round((x.start + delta) * 10) / 10) } : x)) }))
+      }
       setStatusMsg(`生成しました（${seconds.toFixed(1)}秒）`)
       notifyOs('セリフ音声を生成しました', 'wme')
     } catch {
@@ -1279,7 +1397,14 @@ export default function Wme() {
                     <>
                       <label>X（0〜1）<NumField min={0} max={1} step={0.05} value={selected.x} onCommit={(n) => patchItem(selected.id, { x: n })} /></label>
                       <label>Y（0〜1）<NumField min={0} max={1} step={0.05} value={selected.y} onCommit={(n) => patchItem(selected.id, { y: n })} /></label>
-                      <label>大きさ<NumField min={0.1} max={2} step={0.05} value={selected.scale} onCommit={(n) => patchItem(selected.id, { scale: n })} /></label>
+                      <label>大きさ<NumField min={0.1} max={4} step={0.05} value={selected.scale} onCommit={(n) => patchItem(selected.id, { scale: n })} /></label>
+                      <button className="btn" onClick={() => {
+                        const imgEl = imagesRef.current.get(selected.assetKey)
+                        const fa = FW / FH
+                        const ia = imgEl && imgEl.height > 0 ? imgEl.width / imgEl.height : fa
+                        const s = Math.max(1, fa / ia)
+                        patchItem(selected.id, { x: 0.5, y: 0.5 + s / 2, scale: s })
+                      }}>🖼 背景にする（画面全体に広げる）</button>
                     </>
                   )}
                   {hasKfs && <p className="hint">キーフレーム使用中：位置は下のキー編集か、プレビューのドラッグ（自動でキーが打たれます）で変更します。</p>}
@@ -1386,10 +1511,11 @@ export default function Wme() {
         </div>
       </div>
 
-      <div className="wme-toolbar">
+      <div className="wme-toolbar wme-addbar">
         {(Object.keys(KIND_LABEL) as YmmItem['kind'][]).map((k) => (
           <button key={k} className="btn" onClick={() => addItem(k)}>＋{KIND_LABEL[k]}</button>
         ))}
+        <button className="btn" onClick={openImport}>📄 セリフ取込</button>
         <span className="wme-addmat">素材から追加：
           <label className="btn wme-filelabel" htmlFor="wme-file-psd" onClick={() => { pendingRef.current = { mode: 'add', kind: 'chara' } }}>PSD立ち絵</label>
           <label className="btn wme-filelabel" htmlFor="wme-file-img" onClick={() => { pendingRef.current = { mode: 'add', kind: 'chara' } }}>画像立ち絵</label>
@@ -1427,6 +1553,41 @@ export default function Wme() {
           </div>
         ))}
       </div>
+      {importOpen && (
+        <div className="wme-modal-backdrop" onClick={() => setImportOpen(false)}>
+          <div className="wme-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="wme-modal-head">
+              <span>セリフを取り込む</span>
+              <button className="btn" onClick={() => setImportOpen(false)}>✕ 閉じる</button>
+            </div>
+            <div className="wme-modal-body">
+              <p className="hint">CSVや各アプリのデータから、セリフを再生ヘッドの位置から順に自動配置します。キャラ名が一致すればそのキャラに、無ければ新しいキャラを作ります。音声を1つずつ生成し、実測の長さで並べるので空白や重なりはできません（生成に失敗した行だけ文字数からの目安になります）。</p>
+              <div className="wme-psd-sec">CSVファイルから</div>
+              <div className="wme-genrow">
+                <button className="btn" onClick={() => csvInputRef.current?.click()}>📄 CSV／テキストファイルを選ぶ</button>
+                <span className="hint">形式：1行ごとに「キャラ名,セリフ」（キャラ名は省略可）</span>
+              </div>
+              <input ref={csvInputRef} type="file" accept=".csv,.txt" style={{ display: 'none' }} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void f.text().then((t) => importCsvText(t, 'CSV')) }} />
+              <div className="wme-psd-sec">ゆっくりボイスメーカー（YVM）から</div>
+              <div className="wme-genrow">
+                <button className="btn" onClick={importFromYvm}>保存データを取り込む</button>
+                <span className="hint">声・速さ・ピッチもキャラ設定に反映します</span>
+              </div>
+              <div className="wme-psd-sec">YMM4辞書CSVアプリから</div>
+              {ymmFiles.length === 0 ? <p className="hint">辞書ファイルが見つかりませんでした</p> : ymmFiles.map((f) => (
+                <div className="wme-genrow" key={f.id}>
+                  <button className="btn" onClick={() => void importSerifRows(f.rows.map((r) => ({ name: r.charId, text: r.text })), `YMM4辞書「${f.name}」`)}>🗣 {f.name}（{f.rows.length}行）</button>
+                </div>
+              ))}
+              <div className="wme-modal-closebar">
+                <span>セリフを取り込む</span>
+                <button className="btn" onClick={() => setImportOpen(false)}>✕ 閉じる</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {psdModalOpen && selected?.kind === 'chara' && selected.isPsd && selectedPsd && selectedCharaDef && (
         <div className="wme-modal-backdrop" onClick={() => setPsdModalOpen(false)}>
           <div className="wme-modal" onClick={(e) => e.stopPropagation()}>
@@ -1559,7 +1720,7 @@ export default function Wme() {
         onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void onFontFile(f) }} />
       <input id="wme-file-variants" type="file" multiple hidden
         onChange={(e) => { const fs = e.target.files; e.target.value = ''; if (fs && fs.length > 0) void onVariantFiles(fs) }} />
-      <p className="hint wme-foot-hint">WME v0.1：茶番劇が作れる基本セット（セリフ音声・立ち絵PSD＋口パク・BGM・MP4書き出し）。Aquestalkのプログラムを使用しています。</p>
+      <p className="hint wme-foot-hint">WME：茶番劇が作れる動画編集セット（セリフ音声・立ち絵PSD＋口パク・BGM・MP4書き出し）。Aquestalkのプログラムを使用しています。</p>
     </div>
   )
 }

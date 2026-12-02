@@ -62,9 +62,14 @@ body { margin: 0; font-family: "Hiragino Kaku Gothic ProN", "Yu Gothic UI", syst
 .wme-filelabel { display: inline-flex; align-items: center; justify-content: center; gap: 4px; padding: 6px 12px; border: 1px solid var(--border, #444); border-radius: 10px; cursor: pointer; font-size: 13px; background: rgba(127,127,127,.1); }
 .wme-props label.wme-filelabel { flex-direction: row; align-items: center; justify-content: center; }
 .wme-addmat { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; }
-@media (max-width: 760px) {
+@media (max-width: 900px) {
 .wme-root { overflow-y: auto; overflow-x: hidden; padding: 8px; gap: 6px; }
-.wme-main { flex-direction: column; flex: none; gap: 6px; }
+.wme-main { display: contents; }
+  .wme-preview { order: 1; }
+  .wme-addbar { order: 2; }
+  .wme-timeline { order: 3; }
+  .wme-props { order: 4; }
+  .wme-foot-hint { order: 5; }
 .wme-preview { flex: none; position: sticky; top: 0; z-index: 6; background: var(--panel, #fff8ec); border-radius: 10px; padding: 4px; }
 .wme-canvas { max-height: 34vh; }
 .wme-props { flex: none; min-width: 0; overflow: visible; max-height: none; font-size: 14px; padding: 8px; }
@@ -133,3 +138,11 @@ html[data-theme="dark"] .wme-layerhead { background: #26262c; }
 .wme-canvas { flex: 1 1 auto; min-height: 0; }
 .wme-transport { flex: none; }
 .wme-timeline { flex: none; }
+
+/* フレーム外をグレーにして編集領域（出力範囲）を明示する */
+.wme-canvas { background: #8c8c8c; box-shadow: 0 0 0 1px rgba(0,0,0,.45); }
+
+/* タブレット横向きなど中幅：プロパティ欄を細くする */
+@media (min-width: 901px) and (max-width: 1200px) {
+  .wme-props { flex-basis: 280px; }
+}
