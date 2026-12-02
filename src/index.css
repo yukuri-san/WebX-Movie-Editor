@@ -127,3 +127,9 @@ html[data-theme="dark"] .wme-layerhead { background: #26262c; }
 .wme-modal-body .wme-layerrow input[type="checkbox"] { width: 20px; height: 20px; }
 .wme-modal-body .wme-colcb { width: 24px; height: 24px; }
 }
+
+/* プレビューのはみ出し対策：キャンバスが縮めるようになり、再生制御が下のバーに被らない */
+.wme-preview { min-height: 0; }
+.wme-canvas { flex: 1 1 auto; min-height: 0; }
+.wme-transport { flex: none; }
+.wme-timeline { flex: none; }
