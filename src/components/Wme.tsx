@@ -2,18 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { createStore, get as idbGet, set as idbSet } from 'idb-keyval'
 import {
-  YmmProject, YmmItem, YmmSerifItem, YmmCharaItem, YmmAudioItem, YmmKeyframe, YmmCharaDef, YmmCameraItem, YmmGroupItem,
+  YmmProject, YmmItem, YmmSerifItem, YmmCharaItem, YmmAudioItem, YmmTextItem, YmmKeyframe, YmmCharaDef, YmmCameraItem, YmmGroupItem, YmmEffect, YmmEffectType,
   createProject, projectDuration, activeItems, frameSize, ymmUid, mouthOpenAt, evalItemPos, evalItemAnim,
 } from '../lib/ymm'
-import { synthesizeYukkuri, AQ1_VOICES, AQ1_LABEL, AQ2_VOICES } from '../lib/yukkuri'
 import { loadPsdDoc, renderPsdComposite, psdLayerCompositeBlank, type PsdDoc } from '../lib/psd'
 import { loadFontRegistry, loadAllCustomFonts, addCustomFont, fontFamilyOf, type CustomFont } from '../lib/fonts'
 import { notifyOs } from '../lib/notify'
 
-// WME (WebMovieEditor) — スタンドアロン版（WebX-Movie-Editor）
-// WebX内蔵ベータ版と同機能＋プレビューの別ウィンドウ化
+// WME-Animator（スタンドアロン版）— アニメーション／モーショングラフィックス特化の動画編集アプリ。
 // 描画は drawWmeFrame に集約し、プレビューと書き出しで同じ関数を使う。
-// 音声合成: AquesTalk © 株式会社アクエスト
+// この単独版は音声合成（AquesTalk）を搭載しない。セリフは字幕として扱う。
 
 const LS_KEY = 'wme-sa-project'
 const assetStore = createStore('wme-sa-assets', 'kv')
@@ -53,6 +51,66 @@ function wrapText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number)
 }
 
 /** 1フレームを描く（プレビュー・書き出し共用）。images は assetKey → 画像/合成済みキャンバス */
+const EFFECT_LABEL: Record<YmmEffectType, string> = {
+  shadow: 'ドロップシャドウ', glow: 'グロー', outline: '縁取り', blur: 'ぼかし', color: '色調補正', invert: '色反転', shake: '振動',
+}
+
+function buildFxFilter(fx: YmmEffect[], H: number): string | undefined {
+  const parts: string[] = []
+  for (const e of fx) {
+    if (e.type === 'blur') parts.push(`blur(${Math.max(0, (e.blur ?? 0.01) * H).toFixed(1)}px)`)
+    else if (e.type === 'color') parts.push(`brightness(${e.brightness ?? 1}) contrast(${e.contrast ?? 1}) saturate(${e.saturate ?? 1}) hue-rotate(${e.hue ?? 0}deg)`)
+    else if (e.type === 'invert') parts.push('invert(1)')
+  }
+  return parts.length > 0 ? parts.join(' ') : undefined
+}
+
+function BezierEditor({ value, onChange }: { value: [number, number, number, number]; onChange: (v: [number, number, number, number]) => void }) {
+  const ref = useRef<SVGSVGElement>(null)
+  const dragRef = useRef<0 | 1 | null>(null)
+  const S = 120
+  const px = (x: number) => 10 + x * (S - 20)
+  const py = (y: number) => S - 10 - ((y + 0.5) / 2) * (S - 20)
+  const invY = (p: number) => ((S - 10 - p) / (S - 20)) * 2 - 0.5
+  const p1: [number, number] = [px(value[0]), py(value[1])]
+  const p2: [number, number] = [px(value[2]), py(value[3])]
+  const move = (e: React.PointerEvent) => {
+    if (dragRef.current === null || !ref.current) return
+    const rect = ref.current.getBoundingClientRect()
+    const lx = (e.clientX - rect.left) * (S / rect.width)
+    const ly = (e.clientY - rect.top) * (S / rect.height)
+    const x = Math.min(1, Math.max(0, Math.round(((lx - 10) / (S - 20)) * 100) / 100))
+    const y = Math.min(1.5, Math.max(-0.5, Math.round(invY(ly) * 100) / 100))
+    const next: [number, number, number, number] = [...value]
+    if (dragRef.current === 0) { next[0] = x; next[1] = y } else { next[2] = x; next[3] = y }
+    onChange(next)
+  }
+  return (
+    <div className="wme-bez">
+      <svg ref={ref} viewBox={`0 0 ${S} ${S}`} className="wme-bez-svg" onPointerMove={move} onPointerUp={() => { dragRef.current = null }} onPointerLeave={() => { dragRef.current = null }}>
+        <line x1={px(0)} y1={py(0)} x2={px(1)} y2={py(0)} stroke="rgba(128,128,128,.4)" strokeWidth="0.5" />
+        <line x1={px(0)} y1={py(1)} x2={px(1)} y2={py(1)} stroke="rgba(128,128,128,.4)" strokeWidth="0.5" />
+        <line x1={px(0)} y1={py(0)} x2={p1[0]} y2={p1[1]} stroke="#c7742c" strokeWidth="1" />
+        <line x1={px(1)} y1={py(1)} x2={p2[0]} y2={p2[1]} stroke="#3e7cb1" strokeWidth="1" />
+        <path d={`M ${px(0)} ${py(0)} C ${p1[0]} ${p1[1]}, ${p2[0]} ${p2[1]}, ${px(1)} ${py(1)}`} fill="none" stroke="currentColor" strokeWidth="2" />
+        <circle cx={px(0)} cy={py(0)} r="3" fill="currentColor" />
+        <circle cx={px(1)} cy={py(1)} r="3" fill="currentColor" />
+        <circle cx={p1[0]} cy={p1[1]} r="6" fill="#c7742c" style={{ cursor: 'grab' }} onPointerDown={(e) => { e.stopPropagation(); dragRef.current = 0 }} />
+        <circle cx={p2[0]} cy={p2[1]} r="6" fill="#3e7cb1" style={{ cursor: 'grab' }} onPointerDown={(e) => { e.stopPropagation(); dragRef.current = 1 }} />
+      </svg>
+      <span className="hint">ベジェ ({value[0]}, {value[1]}) / ({value[2]}, {value[3]})</span>
+    </div>
+  )
+}
+
+function fadeFactor(it: { start: number; length: number; fadeIn?: number; fadeOut?: number }, t: number): number {
+  let a = 1
+  const rel = t - it.start
+  if (it.fadeIn && it.fadeIn > 0) a = Math.min(a, Math.max(0, rel / it.fadeIn))
+  if (it.fadeOut && it.fadeOut > 0) a = Math.min(a, Math.max(0, (it.length - rel) / it.fadeOut))
+  return a
+}
+
 export function drawWmeFrame(
   ctx: CanvasRenderingContext2D,
   project: YmmProject,
@@ -88,17 +146,35 @@ export function drawWmeFrame(
     if (it.kind === 'chara' || it.kind === 'image') {
       const img = images.get(it.assetKey)
       const pos = evalItemAnim(it, t)
+      const fx = it.effects ?? []
       const f = Math.max(0.05, 1 + pos.z)
-      const ax = W / 2 + (pos.x * W - W / 2) * f
-      const ay = H / 2 + (pos.y * H - H / 2) * f
+      let ax = W / 2 + (pos.x * W - W / 2) * f
+      let ay = H / 2 + (pos.y * H - H / 2) * f
+      const shakeFx = fx.find((e) => e.type === 'shake')
+      if (shakeFx) { const n = Math.floor(t * 24); const h1 = Math.sin(n * 127.1) * 43758.5453; const h2 = Math.sin(n * 311.7) * 12543.123; ax += ((h1 - Math.floor(h1)) - 0.5) * 2 * (shakeFx.size ?? 0.01) * W; ay += ((h2 - Math.floor(h2)) - 0.5) * 2 * (shakeFx.size ?? 0.01) * H }
       const h = pos.scale * H * f
       ctx.save()
       const cAlpha = applyControls(it)
-      ctx.globalAlpha = pos.opacity * cAlpha
+      ctx.globalAlpha = pos.opacity * cAlpha * fadeFactor(it, t)
+      const filterStr = buildFxFilter(fx, H)
+      if (filterStr) ctx.filter = filterStr
+      const shadowFx = fx.find((e) => e.type === 'shadow')
+      const glowFx = fx.find((e) => e.type === 'glow')
+      const shFx = shadowFx ?? glowFx
+      if (shFx) { ctx.shadowColor = shFx.color ?? (shadowFx ? 'rgba(0,0,0,0.65)' : '#ffffff'); ctx.shadowBlur = (shFx.blur ?? 0.02) * H; if (shadowFx) { ctx.shadowOffsetX = (shFx.x ?? 0.008) * W; ctx.shadowOffsetY = (shFx.y ?? 0.008) * H } }
       ctx.translate(ax, ay - h / 2)
       ctx.rotate((pos.rot * Math.PI) / 180)
       if (img) {
         const w = (img.width / img.height) * h
+        const outlineFx = fx.find((e) => e.type === 'outline')
+        if (outlineFx) {
+          const ow = Math.max(1, (outlineFx.size ?? 0.006) * H)
+          ctx.save()
+          ctx.shadowColor = outlineFx.color ?? '#000000'
+          ctx.shadowBlur = 0
+          for (const [ox, oy] of [[ow, 0], [-ow, 0], [0, ow], [0, -ow]]) { ctx.shadowOffsetX = ox; ctx.shadowOffsetY = oy; ctx.drawImage(img, -w / 2, -h / 2, w, h) }
+          ctx.restore()
+        }
         ctx.drawImage(img, -w / 2, -h / 2, w, h)
       } else {
         const w = h * 0.62
@@ -116,21 +192,33 @@ export function drawWmeFrame(
       ctx.restore()
     } else if (it.kind === 'text') {
       const pos = evalItemAnim(it, t)
+      const fx = it.effects ?? []
       const f = Math.max(0.05, 1 + pos.z)
-      const ax = W / 2 + (pos.x * W - W / 2) * f
-      const ay = H / 2 + (pos.y * H - H / 2) * f
+      let ax = W / 2 + (pos.x * W - W / 2) * f
+      let ay = H / 2 + (pos.y * H - H / 2) * f
+      const shakeFx = fx.find((e) => e.type === 'shake')
+      if (shakeFx) { const n = Math.floor(t * 24); const h1 = Math.sin(n * 127.1) * 43758.5453; const h2 = Math.sin(n * 311.7) * 12543.123; ax += ((h1 - Math.floor(h1)) - 0.5) * 2 * (shakeFx.size ?? 0.01) * W; ay += ((h2 - Math.floor(h2)) - 0.5) * 2 * (shakeFx.size ?? 0.01) * H }
       ctx.save()
       const cAlpha = applyControls(it)
-      ctx.globalAlpha = pos.opacity * cAlpha
+      ctx.globalAlpha = pos.opacity * cAlpha * fadeFactor(it, t)
+      const filterStr = buildFxFilter(fx, H)
+      if (filterStr) ctx.filter = filterStr
+      const shadowFx = fx.find((e) => e.type === 'shadow')
+      const glowFx = fx.find((e) => e.type === 'glow')
+      const shFx = shadowFx ?? glowFx
+      if (shFx) { ctx.shadowColor = shFx.color ?? (shadowFx ? 'rgba(0,0,0,0.65)' : '#ffffff'); ctx.shadowBlur = (shFx.blur ?? 0.02) * H; if (shadowFx) { ctx.shadowOffsetX = (shFx.x ?? 0.008) * W; ctx.shadowOffsetY = (shFx.y ?? 0.008) * H } }
       ctx.translate(ax, ay)
       ctx.rotate((pos.rot * Math.PI) / 180)
       const size = it.fontSize * pos.scale * H * f
       ctx.font = `${it.bold ? 'bold ' : ''}${size}px ${fontFamilyOf(it.font)}`
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
       ctx.lineWidth = size / 10; ctx.strokeStyle = 'rgba(0,0,0,0.8)'
-      const lines = wrapText(ctx, it.text, W * 0.92)
+      const dispText = it.typewriter ? [...it.text].slice(0, Math.floor([...it.text].length * Math.min(1, Math.max(0, (t - it.start) / Math.max(0.1, it.length * 0.85))))).join('') : it.text
+      const lines = wrapText(ctx, dispText, W * 0.92)
+      const outlineFx = fx.find((e) => e.type === 'outline')
       lines.forEach((ln, i) => {
         const y = (i - (lines.length - 1) / 2) * size * 1.25
+        if (outlineFx) { ctx.save(); ctx.lineWidth = size / 10 + Math.max(1, (outlineFx.size ?? 0.006) * H) * 2; ctx.strokeStyle = outlineFx.color ?? '#000000'; ctx.strokeText(ln, 0, y); ctx.restore() }
         ctx.strokeText(ln, 0, y)
         ctx.fillStyle = it.color
         ctx.fillText(ln, 0, y)
@@ -230,13 +318,57 @@ function textOnColor(hex: string): string {
   return (0.299 * r + 0.587 * g + 0.114 * b) > 150 ? '#1a1a1a' : '#ffffff'
 }
 
+function buildSampleProject(): YmmProject {
+  const p = createProject()
+  p.name = 'サンプル：タイトルアニメーション'
+  const ch = p.charas[0]
+  const title: YmmTextItem = {
+    id: ymmUid(), start: 0, layer: 3, kind: 'text', length: 6,
+    text: 'WME-Animator', x: 0.5, y: 0.42, fontSize: 0.11, color: '#ffffff', bold: true,
+    keyframes: [
+      { t: 0, x: 0.5, y: 0.42, scale: 0.5, opacity: 0, easing: 'bezier', bezier: [0.16, 1, 0.3, 1] },
+      { t: 0.9, x: 0.5, y: 0.42, scale: 1.08, opacity: 1, easing: 'smooth' },
+      { t: 1.2, x: 0.5, y: 0.42, scale: 1, opacity: 1, easing: 'smooth' },
+    ],
+    effects: [{ id: ymmUid(), type: 'glow', color: '#7aa2ff', blur: 0.035 }],
+    fadeOut: 0.5,
+  }
+  const sub: YmmTextItem = {
+    id: ymmUid(), start: 1, layer: 3, kind: 'text', length: 5,
+    text: 'ベジェ曲線 × 中間点 × 映像エフェクト', x: 0.5, y: 0.62, fontSize: 0.05, color: '#ffd76a', bold: true,
+    typewriter: true, fadeOut: 0.5,
+  }
+  const serif: YmmSerifItem = {
+    id: ymmUid(), start: 1.5, layer: 1, kind: 'serif', length: 3.5,
+    charId: ch?.id ?? '', text: 'サンプルです。タイムラインの◆をドラッグするとキーの位置を変えられます', koeEdit: null,
+    voiceId: ch?.voiceId ?? 'f1', speed: 100, pitch: 100, intonation: 100, audioKey: null, showSubtitle: true,
+  }
+  const cam: YmmCameraItem = {
+    id: ymmUid(), start: 0, layer: 0, kind: 'camera', length: 6, x: 0.5, y: 0.5, scale: 1,
+    keyframes: [
+      { t: 0, x: 0.5, y: 0.5, scale: 1, easing: 'smooth' },
+      { t: 3, x: 0.46, y: 0.47, scale: 1.3, easing: 'smooth' },
+      { t: 6, x: 0.5, y: 0.5, scale: 1, easing: 'smooth' },
+    ],
+  }
+  const fin: YmmTextItem = {
+    id: ymmUid(), start: 5.2, layer: 4, kind: 'text', length: 1.6,
+    text: 'FIN', x: 0.5, y: 0.5, fontSize: 0.09, color: '#ffffff', bold: true, fadeIn: 0.4,
+  }
+  p.items = [cam, serif, title, sub, fin]
+  p.updatedAt = Date.now()
+  return p
+}
+
 export default function Wme() {
   const [project, setProject] = useState<YmmProject>(loadProject)
   const [time, setTime] = useState(0)
   const [playing, setPlaying] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [pxPerSec, setPxPerSec] = useState(64)
-  const [genBusy, setGenBusy] = useState<string | null>(null)
+  const [helpOpen, setHelpOpen] = useState(false)
+  const [snap, setSnap] = useState(true)
+  const clipboardRef = useRef<YmmItem | null>(null)
   const [statusMsg, setStatusMsg] = useState('')
   const [assetTick, setAssetTick] = useState(0)
   const [exporting, setExporting] = useState<number | null>(null) // 0..1 進捗 / null は未実行
@@ -716,6 +848,8 @@ export default function Wme() {
       if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return }
       if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); return }
       if (mod && e.key.toLowerCase() === 'd') { e.preventDefault(); if (selected) duplicateItem(selected); return }
+      if (mod && e.key.toLowerCase() === 'c') { if (selected) { clipboardRef.current = JSON.parse(JSON.stringify(selected)) as YmmItem; setStatusMsg('コピーしました') } return }
+      if (mod && e.key.toLowerCase() === 'v') { e.preventDefault(); pasteItem(); return }
       if (e.key === ' ') { e.preventDefault(); if (time >= duration) setTime(0); setPlaying((v) => !v); return }
       if ((e.key === 'Delete' || e.key === 'Backspace') && selectedId) { e.preventDefault(); deleteItem(selectedId); return }
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); const d = (e.shiftKey ? 1 : 1 / project.settings.fps) * (e.key === 'ArrowLeft' ? -1 : 1); setPlaying(false); setTime(Math.max(0, Math.min(duration, Math.round((time + d) * 100) / 100))); return }
@@ -725,6 +859,25 @@ export default function Wme() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   })
+
+  const pasteItem = () => {
+    const src = clipboardRef.current
+    if (!src) { setStatusMsg('コピーしたアイテムがありません'); return }
+    const ni = JSON.parse(JSON.stringify(src)) as YmmItem
+    ni.id = ymmUid()
+    ni.start = Math.round(time * 10) / 10
+    setProject((p) => ({ ...p, items: [...p.items, ni] }))
+    setSelectedId(ni.id)
+    setStatusMsg('貼り付けました')
+  }
+  const loadSample = () => {
+    if (project.items.length > 0 && !confirm('現在のプロジェクトをサンプルに置き換えますか？（「元に戻す」で復元できます）')) return
+    setProject(buildSampleProject())
+    setSelectedId(null)
+    setTime(0)
+    setPlaying(false)
+    setStatusMsg('サンプルプロジェクトを開きました')
+  }
 
   const splitItem = (it: YmmItem) => {
     const rel = Math.round((time - it.start) * 100) / 100
@@ -785,7 +938,7 @@ export default function Wme() {
     return rows
   }
   /** セリフ行を再生ヘッド位置から順に自動配置する（CSV・YVM・YMM4辞書 共通）。
-      音声を1つずつ生成し、実測の長さでアイテムを追加していくので、空白や重なりができない。 */
+      音声合成は搭載していないため、長さは文字数からの目安で置く（後から自由に調整できる）。 */
   const importSerifRows = async (rows: SerifRow[], label: string) => {
     const valid = rows.filter((r) => r.text && r.text.trim())
     if (valid.length === 0) { setStatusMsg('取り込めるセリフがありませんでした'); return }
@@ -804,31 +957,15 @@ export default function Wme() {
     if (charas.length !== project.charas.length) setProject((p) => ({ ...p, charas }))
     setImportOpen(false)
     let t = Math.round(time * 10) / 10
-    let okCount = 0
-    let failCount = 0
-    for (let i = 0; i < resolved.length; i++) {
-      const { r, ch } = resolved[i]
-      const speed = r.speed ?? ch.speed ?? 100
-      const voiceId = r.voiceId ?? ch.voiceId
-      const pitch = r.pitch ?? ch.pitch
+    const newItems: YmmSerifItem[] = []
+    for (const { r, ch } of resolved) {
       const text = r.text.trim()
-      const id = ymmUid()
-      let len = Math.max(1.2, Math.min(15, Math.round(text.length * 0.15 * (100 / Math.max(40, speed)) * 10) / 10))
-      let audioKey: string | null = null
-      setStatusMsg(`音声を生成中…（${i + 1}/${resolved.length}）${text.slice(0, 18)}`)
-      try {
-        const { wav, seconds } = await synthesizeYukkuri(text, { voiceId, speed, pitch, intonation: ch.intonation ?? 100, koeEdit: null })
-        audioKey = `audio_${id}`
-        await idbSet(audioKey, wav.buffer as ArrayBuffer, assetStore)
-        buffersRef.current.delete(audioKey)
-        len = Math.max(0.5, Math.ceil(seconds * 10) / 10)
-        okCount++
-      } catch { failCount++ }
-      const item = { id, start: t, layer: 1, kind: 'serif', length: len, charId: ch.id, text, koeEdit: null, voiceId, speed, pitch, intonation: ch.intonation ?? 100, audioKey, showSubtitle: true } satisfies YmmSerifItem
-      setProject((p) => ({ ...p, items: [...p.items, item] }))
+      const len = Math.max(1.2, Math.min(15, Math.round(text.length * 0.15 * 10) / 10))
+      newItems.push({ id: ymmUid(), start: t, layer: 1, kind: 'serif', length: len, charId: ch.id, text, koeEdit: null, voiceId: r.voiceId ?? ch.voiceId, speed: r.speed ?? ch.speed ?? 100, pitch: r.pitch ?? ch.pitch ?? 100, intonation: ch.intonation ?? 100, audioKey: null, showSubtitle: true })
       t = Math.round((t + len + 0.1) * 10) / 10
     }
-    setStatusMsg(`${label}：${resolved.length}件のセリフを配置しました（音声生成 ${okCount}件${failCount > 0 ? `・失敗 ${failCount}件は目安の長さで配置` : ''}）`)
+    setProject((p) => ({ ...p, items: [...p.items, ...newItems] }))
+    setStatusMsg(`${label}：${resolved.length}件のセリフを配置しました（長さは文字数の目安です）`)
   }
   const importCsvText = (text: string, label: string) => {
     const rows: SerifRow[] = []
@@ -962,32 +1099,6 @@ export default function Wme() {
     setAssetTick((v) => v + 1)
   }
 
-  const generateSerif = async (it: YmmSerifItem) => {
-    if (!it.text.trim()) { notifyOs('セリフが空です', 'wme'); return }
-    setGenBusy(it.id)
-    setStatusMsg('音声を生成中…（初回はエンジン読込で時間がかかります）')
-    try {
-      const { wav, seconds } = await synthesizeYukkuri(it.text, {
-        voiceId: it.voiceId, speed: it.speed, pitch: it.pitch, intonation: it.intonation ?? 100, koeEdit: it.koeEdit,
-      })
-      const key = `audio_${it.id}`
-      await idbSet(key, wav.buffer as ArrayBuffer, assetStore)
-      buffersRef.current.delete(key)
-      const newLen = Math.max(0.5, Math.ceil(seconds * 10) / 10)
-      const delta = Math.round((newLen - it.length) * 10) / 10
-      patchItem(it.id, { audioKey: key, length: newLen })
-      if (delta !== 0) {
-        const oldEnd = it.start + it.length
-        setProject((p) => ({ ...p, items: p.items.map((x) => (x.id !== it.id && x.layer === it.layer && x.start >= oldEnd - 0.001 ? { ...x, start: Math.max(0, Math.round((x.start + delta) * 10) / 10) } : x)) }))
-      }
-      setStatusMsg(`生成しました（${seconds.toFixed(1)}秒）`)
-      notifyOs('セリフ音声を生成しました', 'wme')
-    } catch {
-      setStatusMsg('音声生成に失敗しました。通信環境を確認してください。')
-    } finally {
-      setGenBusy(null)
-    }
-  }
 
   const previewSerif = async (it: YmmSerifItem) => {
     if (!it.audioKey) return
@@ -1169,7 +1280,7 @@ export default function Wme() {
       const ch1 = mixed.numberOfChannels > 1 ? mixed.getChannelData(1) : ch0
       let peak = 0
       for (let i = 0; i < ch0.length; i += 16) peak = Math.max(peak, Math.abs(ch0[i]))
-      if (hasAudioItems && peak < 0.001) throw new Error('音声素材を読み込めませんでした（セリフ音声が生成済みか確認してください）')
+      if (hasAudioItems && peak < 0.001) throw new Error('音声素材を読み込めませんでした')
       // 音声エンコード（s16インターリーブ：端末のAACエンコーダで最も互換性が高い形式）
       const CHUNK = 2048
       for (let offFrames = 0; offFrames < mixed.length; offFrames += CHUNK) {
@@ -1357,6 +1468,15 @@ export default function Wme() {
       const dt = (ev.clientX - d.startX) / pxPerSec
       if (d.mode === 'move') {
         const patch: Partial<YmmItem> = { start: Math.max(0, Math.round((d.origStart + dt) * 10) / 10) }
+        if (snap) {
+          const cur = patch.start as number
+          const targets: number[] = [time]
+          for (const o of projectRef.current.items) { if (o.id !== d.id) targets.push(o.start, o.start + o.length) }
+          for (const tg of targets) {
+            if (Math.abs(cur - tg) < 0.15) { patch.start = Math.round(tg * 10) / 10; break }
+            if (Math.abs(cur + d.origLen - tg) < 0.15) { patch.start = Math.max(0, Math.round((tg - d.origLen) * 10) / 10); break }
+          }
+        }
         // 上下ドラッグでレイヤー移動：指の下にあるトラックのレイヤーへ
         const el = document.elementFromPoint(ev.clientX, ev.clientY)
         const track = el instanceof Element ? el.closest('.wme-track') : null
@@ -1413,6 +1533,50 @@ export default function Wme() {
     kfs.sort((a, b) => a.t - b.t)
     updateKfs(kfs)
   }
+  const selectedEffects: YmmEffect[] = selected && (selected.kind === 'chara' || selected.kind === 'image' || selected.kind === 'text') ? (selected.effects ?? []) : []
+  const patchEffect = (efId: string, patch: Partial<YmmEffect>) => {
+    if (!selected) return
+    patchItem(selected.id, { effects: selectedEffects.map((x) => (x.id === efId ? { ...x, ...patch } : x)) })
+  }
+  const addEffect = (type: YmmEffectType) => {
+    if (!selected) return
+    const defaults: Record<YmmEffectType, Partial<YmmEffect>> = {
+      shadow: { color: '#000000', blur: 0.02, x: 0.008, y: 0.008 },
+      glow: { color: '#ffffff', blur: 0.03 },
+      outline: { color: '#000000', size: 0.006 },
+      blur: { blur: 0.01 },
+      color: { brightness: 1, contrast: 1, saturate: 1, hue: 0 },
+      invert: {},
+      shake: { size: 0.008 },
+    }
+    const ef: YmmEffect = { id: ymmUid(), type, ...defaults[type] }
+    patchItem(selected.id, { effects: [...selectedEffects, ef] })
+  }
+  const onKfMarkerDown = (e: React.PointerEvent, it: YmmItem, origT: number) => {
+    e.stopPropagation()
+    e.preventDefault()
+    setSelectedId(it.id)
+    const startX = e.clientX
+    let curT = origT
+    let moved = false
+    const move = (ev: PointerEvent) => {
+      const nt = Math.min(it.length, Math.max(0, Math.round((origT + (ev.clientX - startX) / pxPerSec) * 20) / 20))
+      if (nt === curT) return
+      moved = true
+      const item = projectRef.current.items.find((x) => x.id === it.id) as YmmCharaItem | undefined
+      if (!item?.keyframes) return
+      const next = item.keyframes.map((k) => (Math.abs(k.t - curT) < 0.03 ? { ...k, t: nt } : k)).sort((a, b) => a.t - b.t)
+      curT = nt
+      patchItem(it.id, { keyframes: next })
+    }
+    const up = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+      if (!moved) setTime(it.start + origT)
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+  }
   const kfEditorNode = (
     <div className="wme-kf">
       <div className="wme-psd-sec">キーフレーム（アニメーション）</div>
@@ -1434,13 +1598,15 @@ export default function Wme() {
             <option value="inout">加速→減速</option>
             <option value="back">バック</option>
             <option value="bounce">バウンス</option>
+            <option value="bezier">ベジェ曲線</option>
           </select>
-          <button className="btn danger" onClick={() => updateKfs(sortedKfs.filter((_, j) => j !== i))}>✕</button>
+          <button className="button btn danger" onClick={() => updateKfs(sortedKfs.filter((_, j) => j !== i))}>✕</button>
+          {k.easing === 'bezier' && <BezierEditor value={k.bezier ?? [0.42, 0, 0.58, 1]} onChange={(bz) => { const n = [...sortedKfs]; n[i] = { ...k, bezier: bz }; updateKfs(n) }} />}
         </div>
       ))}
       <div className="wme-genrow">
-        <button className="btn" onClick={addKeyAtPlayhead}>＋ 現在時刻にキー追加</button>
-        {hasKfs && <button className="btn danger" onClick={() => updateKfs([])}>キー全削除</button>}
+        <button className="button btn" onClick={addKeyAtPlayhead}>＋ 中間点を追加（現在時刻・動きはそのまま）</button>
+        {hasKfs && <button className="button btn danger" onClick={() => updateKfs([])}>キー全削除</button>}
       </div>
     </div>
   )
@@ -1449,8 +1615,8 @@ export default function Wme() {
         <div className="wme-preview">
           <canvas ref={canvasRef} width={FW} height={FH} className="wme-canvas" onPointerDown={onCanvasPointerDown} />
           <div className="wme-transport">
-            <button className="btn" onClick={() => setTime(0)}>⏮</button>
-            <button className="btn accent" onClick={() => { if (time >= duration) setTime(0); setPlaying(!playing) }}>{playing ? '⏸ 一時停止' : '▶ 再生'}</button>
+            <button className="button btn" onClick={() => setTime(0)}>⏮</button>
+            <button className="button btn accent" onClick={() => { if (time >= duration) setTime(0); setPlaying(!playing) }}>{playing ? '⏸ 一時停止' : '▶ 再生'}</button>
             <span className="wme-time">{fmt(time)} / {fmt(duration)}</span>
             <input type="range" min={0} max={duration} step={0.05} value={time} onChange={(e) => { setPlaying(false); setTime(Number(e.target.value)) }} className="wme-seek" />
           </div>
@@ -1487,21 +1653,23 @@ export default function Wme() {
   return (
     <div className="wme-root" onClick={() => setItemCtx(null)} onDragOver={(e) => { e.preventDefault() }} onDrop={(e) => { e.preventDefault(); const files = Array.from(e.dataTransfer.files); if (files.length === 0) return; void (async () => { for (const f of files) { const isAudio = f.type.startsWith('audio/') || /\.(mp3|wav|m4a|aac|ogg|opus|flac)$/i.test(f.name); pendingRef.current = { mode: 'add', kind: isAudio ? 'audio' : 'chara' }; await onFileChosen(f) } })() }}>
       <div className="wme-menubar">
-        <label className="btn wme-filelabel" htmlFor="wme-json-open">📁 開く</label>
+        <label className="button btn wme-filelabel" htmlFor="wme-json-open">📁 開く</label>
         <input id="wme-json-open" type="file" accept=".json" style={{ display: 'none' }} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void importProjectJson(f) }} />
-        <button className="btn" onClick={exportProjectJson}>💾 保存(JSON)</button>
+        <button className="button btn" onClick={exportProjectJson}>💾 保存(JSON)</button>
         <span className="wme-menu-sep" />
-        <button className="btn" onClick={undo}>↩ 元に戻す</button>
-        <button className="btn" onClick={redo}>↪ やり直し</button>
-        <button className="btn" disabled={!selected} onClick={() => selected && splitItem(selected)}>✂ 分割</button>
-        <button className="btn" disabled={!selected} onClick={() => selected && duplicateItem(selected)}>📄 複製</button>
-        <button className="btn" disabled={!selected} onClick={() => selectedId && deleteItem(selectedId)}>🗑 削除</button>
+        <button className="button btn" onClick={undo}>↩ 元に戻す</button>
+        <button className="button btn" onClick={redo}>↪ やり直し</button>
+        <button className="button btn" disabled={!selected} onClick={() => selected && splitItem(selected)}>✂ 分割</button>
+        <button className="button btn" disabled={!selected} onClick={() => selected && duplicateItem(selected)}>📄 複製</button>
+        <button className="button btn" disabled={!selected} onClick={() => selectedId && deleteItem(selectedId)}>🗑 削除</button>
         <span className="wme-menu-sep" />
-        <button className="btn" onClick={() => { setCharaEditId(project.charas[0]?.id ?? ''); setCharaModalOpen(true) }}>👥 キャラ設定</button>
-        <span className="wme-menu-note">Space: 再生/停止 ・ Ctrl+Z: 元に戻す ・ Ctrl+D: 複製 ・ ←→: コマ送り（Shiftで1秒）</span>
+        <button className="button btn" onClick={() => { setCharaEditId(project.charas[0]?.id ?? ''); setCharaModalOpen(true) }}>👥 キャラ設定</button>
+        <button className="button btn" onClick={loadSample}>🎬 サンプル</button>
+        <button className="button btn" onClick={() => setHelpOpen(true)}>？ 使い方</button>
+        <span className="wme-menu-note">自動保存 {new Date(project.updatedAt).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })} ・ Space: 再生/停止 ・ Ctrl+Z: 元に戻す ・ Ctrl+C/V: コピー/貼り付け ・ ←→: コマ送り（Shiftで1秒）</span>
       </div>
       <div className="wme-head">
-        <span className="wme-logo">🎬</span>
+        <span className="wme-logo">🎞</span>
         <input className="wme-name" value={project.name} onChange={(e) => patchProject({ name: e.target.value })} />
         <label>比率
           <select value={project.settings.aspect} onChange={(e) => patchProject({ settings: { ...project.settings, aspect: e.target.value as YmmProject['settings']['aspect'] } })}>
@@ -1525,18 +1693,18 @@ export default function Wme() {
           </select>
         </label>
         <span className="wme-res">{FW}×{FH} / {project.settings.fps}fps</span>
-        <button className="btn" onClick={() => { if (confirm('プロジェクトを初期化しますか？')) { setProject(createProject()); setSelectedId(null); setTime(0) } }}>新規</button>
+        <button className="button btn" onClick={() => { if (confirm('プロジェクトを初期化しますか？')) { setProject(createProject()); setSelectedId(null); setTime(0) } }}>新規</button>
         {exporting === null
-          ? <button className="btn accent" onClick={() => void exportMp4()}>🎞 MP4書き出し</button>
-          : <button className="btn danger" onClick={() => { exportCancelRef.current = true }}>書き出し中 {Math.round(exporting * 100)}%（中止）</button>}
-        <button className="btn" onClick={() => { if (popContainer) closePreviewWindow(); else openPreviewWindow() }}>{popContainer ? '🗔 プレビューを戻す' : '🗔 プレビューを別ウィンドウに'}</button>
+          ? <button className="button btn accent" onClick={() => void exportMp4()}>🎞 MP4書き出し</button>
+          : <button className="button btn danger" onClick={() => { exportCancelRef.current = true }}>書き出し中 {Math.round(exporting * 100)}%（中止）</button>}
+        <button className="button btn" onClick={() => { if (popContainer) closePreviewWindow(); else openPreviewWindow() }}>{popContainer ? '🗔 プレビューを戻す' : '🗔 プレビューを別ウィンドウに'}</button>
       </div>
 
       <div className="wme-main">
 {popContainer ? (
           <div className="wme-preview wme-preview-detached">
             <p className="hint" style={{ margin: 0 }}>プレビューは別ウィンドウで表示中です</p>
-            <button className="btn" onClick={closePreviewWindow}>ウィンドウを閉じてここに戻す</button>
+            <button className="button btn" onClick={closePreviewWindow}>ウィンドウを閉じてここに戻す</button>
           </div>
         ) : previewNode}
         {popContainer && createPortal(previewNode, popContainer)}
@@ -1545,11 +1713,11 @@ export default function Wme() {
           {selected ? (
             <>
               <div className="wme-props-title">{KIND_LABEL[selected.kind]}アイテム
-                <button className="btn danger" onClick={() => deleteItem(selected.id)}>削除</button>
+                <button className="button btn danger" onClick={() => deleteItem(selected.id)}>削除</button>
               </div>
               <label>開始（秒）<NumField min={0} step={0.1} value={selected.start} onCommit={(n) => patchItem(selected.id, { start: n })} /></label>
               <label>長さ（秒）<NumField min={0.5} step={0.1} value={selected.length} onCommit={(n) => patchItem(selected.id, { length: n })} /></label>
-              <button className="btn" onClick={() => splitItem(selected)}>✂ 再生位置で分割</button>
+              <button className="button btn" onClick={() => splitItem(selected)}>✂ 再生位置で分割</button>
               <label>レイヤー
                 <select value={selected.layer} onChange={(e) => patchItem(selected.id, { layer: Number(e.target.value) })}>
                   {Array.from({ length: LAYERS }, (_, i) => <option key={i} value={i}>{i}</option>)}
@@ -1557,56 +1725,37 @@ export default function Wme() {
               </label>
               {(selected.kind === 'serif' || selected.kind === 'text') && (
                 <><label>テキスト<textarea rows={3} ref={serifTextRef} value={selected.text} onChange={(e) => patchItem(selected.id, { text: e.target.value })} onKeyDown={(e) => { if (selected.kind === 'serif' && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); addNextSerif(selected as YmmSerifItem) } }} /></label>
-                {selected.kind === 'serif' && <button className="btn" onClick={() => addNextSerif(selected as YmmSerifItem)}>⏎ 次のセリフを追加（Enter）</button>}</>
+                {selected.kind === 'serif' && <button className="button btn" onClick={() => addNextSerif(selected as YmmSerifItem)}>⏎ 次のセリフを追加（Enter）</button>}</>
               )}
               {selected.kind === 'serif' && (
                 <>
                   <label>キャラ
-                    <select value={selected.charId} onChange={(e) => {
-                      const c = project.charas.find((x) => x.id === e.target.value)
-                      patchItem(selected.id, c ? { charId: c.id, voiceId: c.voiceId, speed: c.speed, pitch: c.pitch, intonation: c.intonation ?? 100 } : { charId: e.target.value })
-                    }}>
+                    <select value={selected.charId} onChange={(e) => patchItem(selected.id, { charId: e.target.value })}>
                       {project.charas.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
                     </select>
                   </label>
-                  <label>声
-                    <select value={selected.voiceId} onChange={(e) => patchItem(selected.id, { voiceId: e.target.value })}>
-                      <optgroup label="Aq2（純正AquesTalk2）">
-                        {AQ2_VOICES.map((v) => <option key={v.phont} value={`aq2:${v.phont}`}>{v.label}</option>)}
-                      </optgroup>
-                      <optgroup label="Aq1（同梱・Legacy）">
-                        {AQ1_VOICES.map((v) => <option key={v} value={v}>{AQ1_LABEL[v]}</option>)}
-                      </optgroup>
-                    </select>
-                  </label>
-                  <label>速さ（50〜300）<NumField min={50} max={300} value={selected.speed} onCommit={(n) => patchItem(selected.id, { speed: n })} /></label>
-                  <label>ピッチ（50〜200%）<NumField min={50} max={200} value={selected.pitch} onCommit={(n) => patchItem(selected.id, { pitch: n })} /></label>
-                  <label>抑揚（0〜200・100で標準）<NumField min={0} max={200} value={selected.intonation ?? 100} onCommit={(n) => patchItem(selected.id, { intonation: n })} /></label>
-                  <p className="hint">抑揚・ピッチ・速さを変更したら、音声を再生成してください。</p>
-                  <label>読み（音声記号・空欄で自動）<input type="text" value={selected.koeEdit ?? ''} placeholder="自動" onChange={(e) => patchItem(selected.id, { koeEdit: e.target.value === '' ? null : e.target.value })} /></label>
-                  <label className="wme-check"><input type="checkbox" checked={selected.showSubtitle} onChange={(e) => patchItem(selected.id, { showSubtitle: e.target.checked })} /> 字幕を表示</label>
+                  <label className="wme-check"><span className="switch"><input type="checkbox" className="switch__input" checked={selected.showSubtitle} onChange={(e) => patchItem(selected.id, { showSubtitle: e.target.checked })} /><span className="switch__toggle"><span className="switch__handle"><span className="switch__touch"></span></span></span></span> 字幕を表示</label>
                   <label>字幕フォント
                     <select value={selected.subFont ?? ''} onChange={(e) => patchItem(selected.id, { subFont: e.target.value })}>{fontOptions}</select>
                   </label>
                   <label>字幕サイズ（画面高さ比）<NumField min={0.02} max={0.12} step={0.002} value={selected.subSize ?? 0.052} onCommit={(n) => patchItem(selected.id, { subSize: n })} /></label>
                   <label>字幕色<input type="color" value={selected.subColor ?? '#ffffff'} onChange={(e) => patchItem(selected.id, { subColor: e.target.value })} /></label>
-                  <label className="wme-check"><input type="checkbox" checked={selected.subBold !== false} onChange={(e) => patchItem(selected.id, { subBold: e.target.checked })} /> 字幕を太字</label>
-                  <label className="btn wme-filelabel" htmlFor="wme-file-font">🔤 フォントを追加（TTF/OTF）</label>
-                  <div className="wme-genrow">
-                    <button className="btn accent" disabled={genBusy === selected.id} onClick={() => void generateSerif(selected)}>
-                      {genBusy === selected.id ? '生成中…' : selected.audioKey ? '🔊 音声を再生成' : '🔊 音声生成'}
-                    </button>
-                    {selected.audioKey && <button className="btn" onClick={() => void previewSerif(selected)}>▶ 試聴</button>}
-                  </div>
-                  <p className="hint">生成するとアイテムの長さが音声の尺に合います。Aquestalkのプログラムを使用しています。</p>
+                  <label className="wme-check"><span className="switch"><input type="checkbox" className="switch__input" checked={selected.subBold !== false} onChange={(e) => patchItem(selected.id, { subBold: e.target.checked })} /><span className="switch__toggle"><span className="switch__handle"><span className="switch__touch"></span></span></span></span> 字幕を太字</label>
+                  <label className="button btn wme-filelabel" htmlFor="wme-file-font">🔤 フォントを追加（TTF/OTF）</label>
+                  {selected.audioKey && (
+                    <div className="wme-genrow">
+                      <button className="button btn" onClick={() => void previewSerif(selected)}>▶ 取り込み済み音声を試聴</button>
+                    </div>
+                  )}
+                  <p className="hint">この単独版は音声合成（AquesTalk）を搭載していません。セリフは字幕として表示されます。長さはタイムラインで調整してください。</p>
                 </>
               )}
               {(selected.kind === 'chara' || selected.kind === 'image') && (
                 <>
                   {selected.kind === 'chara' && (
-                    <label className="btn wme-filelabel" htmlFor="wme-file-psd" onClick={() => { pendingRef.current = { mode: 'replace', itemId: selected.id } }}>🗂 PSDを読み込む</label>
+                    <label className="button btn wme-filelabel" htmlFor="wme-file-psd" onClick={() => { pendingRef.current = { mode: 'replace', itemId: selected.id } }}>🗂 PSDを読み込む</label>
                   )}
-                  <label className="btn wme-filelabel" htmlFor="wme-file-img" onClick={() => { pendingRef.current = { mode: 'replace', itemId: selected.id } }}>🖼 画像を読み込む</label>
+                  <label className="button btn wme-filelabel" htmlFor="wme-file-img" onClick={() => { pendingRef.current = { mode: 'replace', itemId: selected.id } }}>🖼 画像を読み込む</label>
                   {selected.kind === 'chara' && (
                     <label>キャラ
                       <select value={selected.charId} onChange={(e) => patchItem(selected.id, { charId: e.target.value })}>
@@ -1621,7 +1770,7 @@ export default function Wme() {
                       <label>大きさ<NumField min={0.1} max={4} step={0.05} value={selected.scale} onCommit={(n) => patchItem(selected.id, { scale: n })} /></label>
                       <label>Z（奥行き）<NumField min={-0.9} max={3} step={0.1} value={selected.z ?? 0} onCommit={(n) => patchItem(selected.id, { z: n })} /></label>
                       <label>回転（度）<NumField step={5} value={selected.rot ?? 0} onCommit={(n) => patchItem(selected.id, { rot: n })} /></label>
-                      <button className="btn" onClick={() => {
+                      <button className="button btn" onClick={() => {
                         const imgEl = imagesRef.current.get(selected.assetKey)
                         const fa = FW / FH
                         const ia = imgEl && imgEl.height > 0 ? imgEl.width / imgEl.height : fa
@@ -1642,9 +1791,9 @@ export default function Wme() {
                           {['通常', ...Object.keys(selectedCharaDef.expressions ?? {}).filter((n) => n !== '通常')].map((n) => <option key={n} value={n}>{n}</option>)}
                         </select>
                       </label>
-                      <label className="wme-check"><input type="checkbox" checked={selected.lipSync} onChange={(e) => patchItem(selected.id, { lipSync: e.target.checked })} /> 口パク（セリフ中 0.25秒切替）</label>
+                      <label className="wme-check"><span className="switch"><input type="checkbox" className="switch__input" checked={selected.lipSync} onChange={(e) => patchItem(selected.id, { lipSync: e.target.checked })} /><span className="switch__toggle"><span className="switch__handle"><span className="switch__touch"></span></span></span></span> 口パク（セリフ中 0.25秒切替）</label>
                       {selectedPsd ? (
-                        <button className="btn" onClick={() => setPsdModalOpen(true)}>🪟 PSDレイヤー設定を開く（{selectedPsd.layers.length}枚）</button>
+                        <button className="button btn" onClick={() => setPsdModalOpen(true)}>🪟 PSDレイヤー設定を開く（{selectedPsd.layers.length}枚）</button>
                       ) : <p className="hint">PSDを解析中…</p>}
                     </>
                   )}
@@ -1667,9 +1816,9 @@ export default function Wme() {
                         </label>
                       )}
                       <div className="wme-genrow">
-                        <label className="btn wme-filelabel" htmlFor="wme-file-variants" onClick={() => { variantTargetRef.current = selected.id }}>🖼 画像を追加（複数選択可）</label>
+                        <label className="button btn wme-filelabel" htmlFor="wme-file-variants" onClick={() => { variantTargetRef.current = selected.id }}>🖼 画像を追加（複数選択可）</label>
                         {selected.variant && (
-                          <button className="btn danger" onClick={() => {
+                          <button className="button btn danger" onClick={() => {
                             const rest = (selected.variants ?? []).filter((v) => v.name !== selected.variant)
                             const next = rest[0]
                             patchItem(selected.id, next
@@ -1685,9 +1834,55 @@ export default function Wme() {
                   )}
                 </>
               )}
+              {(selected.kind === 'chara' || selected.kind === 'image' || selected.kind === 'text') && (
+                <div className="wme-kf">
+                  <div className="wme-psd-sec">エフェクト</div>
+                  {selectedEffects.length === 0 && <p className="hint">エフェクトなし。下のボタンで追加できます。</p>}
+                  {selectedEffects.map((ef) => (
+                    <div key={ef.id} className="wme-kfrow">
+                      <span className="wmea-fxname">{EFFECT_LABEL[ef.type]}</span>
+                      {(ef.type === 'shadow' || ef.type === 'glow' || ef.type === 'outline') && (
+                        <label>色<input type="color" value={ef.color ?? '#000000'} onChange={(e) => patchEffect(ef.id, { color: e.target.value })} /></label>
+                      )}
+                      {(ef.type === 'shadow' || ef.type === 'glow') && (
+                        <label>ぼけ<NumField min={0} max={0.1} step={0.005} value={ef.blur ?? 0.02} onCommit={(n) => patchEffect(ef.id, { blur: n })} /></label>
+                      )}
+                      {ef.type === 'shadow' && (
+                        <>
+                          <label>ずれX<NumField step={0.004} value={ef.x ?? 0.008} onCommit={(n) => patchEffect(ef.id, { x: n })} /></label>
+                          <label>ずれY<NumField step={0.004} value={ef.y ?? 0.008} onCommit={(n) => patchEffect(ef.id, { y: n })} /></label>
+                        </>
+                      )}
+                      {ef.type === 'outline' && (
+                        <label>太さ<NumField min={0.001} max={0.03} step={0.002} value={ef.size ?? 0.006} onCommit={(n) => patchEffect(ef.id, { size: n })} /></label>
+                      )}
+                      {ef.type === 'blur' && (
+                        <label>ぼけ<NumField min={0} max={0.1} step={0.005} value={ef.blur ?? 0.01} onCommit={(n) => patchEffect(ef.id, { blur: n })} /></label>
+                      )}
+                      {ef.type === 'color' && (
+                        <>
+                          <label>明るさ<NumField min={0} max={2} step={0.05} value={ef.brightness ?? 1} onCommit={(n) => patchEffect(ef.id, { brightness: n })} /></label>
+                          <label>コントラスト<NumField min={0} max={2} step={0.05} value={ef.contrast ?? 1} onCommit={(n) => patchEffect(ef.id, { contrast: n })} /></label>
+                          <label>彩度<NumField min={0} max={2} step={0.05} value={ef.saturate ?? 1} onCommit={(n) => patchEffect(ef.id, { saturate: n })} /></label>
+                          <label>色相<NumField min={-180} max={180} step={5} value={ef.hue ?? 0} onCommit={(n) => patchEffect(ef.id, { hue: n })} /></label>
+                        </>
+                      )}
+                      {ef.type === 'shake' && (
+                        <label>振幅<NumField min={0} max={0.05} step={0.002} value={ef.size ?? 0.008} onCommit={(n) => patchEffect(ef.id, { size: n })} /></label>
+                      )}
+                      <button className="button btn danger" onClick={() => patchItem(selected.id, { effects: selectedEffects.filter((x) => x.id !== ef.id) })}>✕</button>
+                    </div>
+                  ))}
+                  <div className="wme-genrow">
+                    {(Object.keys(EFFECT_LABEL) as YmmEffectType[]).map((tp) => (
+                      <button key={tp} className="button btn" onClick={() => addEffect(tp)}>＋{EFFECT_LABEL[tp]}</button>
+                    ))}
+                  </div>
+                </div>
+              )}
               {selected.kind === 'audio' && (
                 <>
-                  <label className="btn wme-filelabel" htmlFor="wme-file-audio" onClick={() => { pendingRef.current = { mode: 'replace', itemId: selected.id } }}>🎵 音声ファイル（BGM）を読み込む</label>
+                  <label className="button btn wme-filelabel" htmlFor="wme-file-audio" onClick={() => { pendingRef.current = { mode: 'replace', itemId: selected.id } }}>🎵 音声ファイル（BGM）を読み込む</label>
                   <label>名前<input type="text" value={selected.name} onChange={(e) => patchItem(selected.id, { name: e.target.value })} /></label>
                   <label>音量（0〜1）<NumField min={0} max={1} step={0.05} value={selected.volume} onCommit={(n) => patchItem(selected.id, { volume: n })} /></label>
                   <label className="wme-check"><input type="checkbox" checked={selected.loop} onChange={(e) => patchItem(selected.id, { loop: e.target.checked })} /> ループ再生</label>
@@ -1732,8 +1927,20 @@ export default function Wme() {
                     <select value={selected.font ?? ''} onChange={(e) => patchItem(selected.id, { font: e.target.value })}>{fontOptions}</select>
                   </label>
                   <label>色<input type="color" value={selected.color} onChange={(e) => patchItem(selected.id, { color: e.target.value })} /></label>
-                  <label className="btn wme-filelabel" htmlFor="wme-file-font">🔤 フォントを追加（TTF/OTF）</label>
+                  <label className="button btn wme-filelabel" htmlFor="wme-file-font">🔤 フォントを追加（TTF/OTF）</label>
                   {kfEditorNode}
+                </>
+              )}
+              {(selected.kind === 'chara' || selected.kind === 'image' || selected.kind === 'text') && (
+                <>
+                  <div className="wme-psd-sec">フェード・文字送り</div>
+                  <div className="wme-genrow">
+                    <label>フェードイン（秒）<NumField min={0} max={5} step={0.1} value={(selected as YmmCharaItem).fadeIn ?? 0} onCommit={(n) => patchItem(selected.id, { fadeIn: n })} /></label>
+                    <label>フェードアウト（秒）<NumField min={0} max={5} step={0.1} value={(selected as YmmCharaItem).fadeOut ?? 0} onCommit={(n) => patchItem(selected.id, { fadeOut: n })} /></label>
+                  </div>
+                  {selected.kind === 'text' && (
+                    <label className="wme-check"><span className="switch"><input type="checkbox" className="switch__input" checked={!!(selected as YmmTextItem).typewriter} onChange={(e) => patchItem(selected.id, { typewriter: e.target.checked })} /><span className="switch__toggle"><span className="switch__handle"><span className="switch__touch"></span></span></span></span> タイプライター（1文字ずつ表示）</label>
+                  )}
                 </>
               )}
             </>
@@ -1745,18 +1952,19 @@ export default function Wme() {
 
       <div className="wme-toolbar wme-addbar">
         {(Object.keys(KIND_LABEL) as YmmItem['kind'][]).map((k) => (
-          <button key={k} className="btn" onClick={() => addItem(k)}>＋{KIND_LABEL[k]}</button>
+          <button key={k} className="button btn" onClick={() => addItem(k)}>＋{KIND_LABEL[k]}</button>
         ))}
-        <button className="btn" onClick={openImport}>📄 セリフ取込</button>
+        <button className="button btn" onClick={openImport}>📄 セリフ取込</button>
         <span className="wme-addmat">素材から追加：
-          <label className="btn wme-filelabel" htmlFor="wme-file-psd" onClick={() => { pendingRef.current = { mode: 'add', kind: 'chara' } }}>PSD立ち絵</label>
-          <label className="btn wme-filelabel" htmlFor="wme-file-img" onClick={() => { pendingRef.current = { mode: 'add', kind: 'chara' } }}>画像立ち絵</label>
-          <label className="btn wme-filelabel" htmlFor="wme-file-img" onClick={() => { pendingRef.current = { mode: 'add', kind: 'image' } }}>画像</label>
-          <label className="btn wme-filelabel" htmlFor="wme-file-audio" onClick={() => { pendingRef.current = { mode: 'add', kind: 'audio' } }}>BGM</label>
+          <label className="button btn wme-filelabel" htmlFor="wme-file-psd" onClick={() => { pendingRef.current = { mode: 'add', kind: 'chara' } }}>PSD立ち絵</label>
+          <label className="button btn wme-filelabel" htmlFor="wme-file-img" onClick={() => { pendingRef.current = { mode: 'add', kind: 'chara' } }}>画像立ち絵</label>
+          <label className="button btn wme-filelabel" htmlFor="wme-file-img" onClick={() => { pendingRef.current = { mode: 'add', kind: 'image' } }}>画像</label>
+          <label className="button btn wme-filelabel" htmlFor="wme-file-audio" onClick={() => { pendingRef.current = { mode: 'add', kind: 'audio' } }}>BGM</label>
         </span>
         <span className="wme-zoom">ズーム
-          <input type="range" min={24} max={160} value={pxPerSec} onChange={(e) => setPxPerSec(Number(e.target.value))} />
+          <input type="range" className="range" min={24} max={160} value={pxPerSec} onChange={(e) => setPxPerSec(Number(e.target.value))} />
         </span>
+        <label className="wme-check wme-snap"><span className="switch"><input type="checkbox" className="switch__input" checked={snap} onChange={(e) => setSnap(e.target.checked)} /><span className="switch__toggle"><span className="switch__handle"><span className="switch__touch"></span></span></span></span> スナップ</label>
       </div>
 
       <div className="wme-timeline" onClick={() => { if (scrubbedRef.current) { scrubbedRef.current = false; return } setSelectedId(null) }}>
@@ -1780,6 +1988,9 @@ export default function Wme() {
               >
                 <span className="wme-item-label" style={(it.kind === 'serif' || it.kind === 'chara') ? { color: textOnColor(project.charas.find((c) => c.id === it.charId)?.color ?? '#888888') } : undefined}>{it.kind === 'serif' || it.kind === 'text' ? it.text : it.kind === 'audio' ? it.name : KIND_LABEL[it.kind]}</span>
                 <span className="wme-item-resize" onPointerDown={(e) => onItemPointerDown(e, it, 'resize')} />
+                {(it as YmmCharaItem).keyframes?.map((k) => (
+                  <span key={k.t} className="wmea-kfmark" style={{ left: k.t * pxPerSec }} title={`キー ${k.t}秒（ドラッグで移動）`} onPointerDown={(e) => onKfMarkerDown(e, it, k.t)} />
+                ))}
               </div>
             ))}
             <div className="wme-playhead" style={{ left: time * pxPerSec }} />
@@ -1791,16 +2002,16 @@ export default function Wme() {
           <div className="wme-modal" onClick={(e) => e.stopPropagation()}>
             <div className="wme-modal-head">
               <span>キャラクター設定</span>
-              <button className="btn" onClick={() => setCharaModalOpen(false)}>✕ 閉じる</button>
+              <button className="button btn" onClick={() => setCharaModalOpen(false)}>✕ 閉じる</button>
             </div>
             <div className="wme-modal-body">
               <div className="wme-genrow">
                 <select value={editDef?.id ?? ''} onChange={(e) => setCharaEditId(e.target.value)}>
                   {project.charas.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
                 </select>
-                <button className="btn" onClick={addCharaDef}>＋ 新規</button>
-                <button className="btn" disabled={!editDef} onClick={dupCharaDef}>複製</button>
-                <button className="btn" disabled={!editDef || project.charas.length <= 1} onClick={delCharaDef}>削除</button>
+                <button className="button btn" onClick={addCharaDef}>＋ 新規</button>
+                <button className="button btn" disabled={!editDef} onClick={dupCharaDef}>複製</button>
+                <button className="button btn" disabled={!editDef || project.charas.length <= 1} onClick={delCharaDef}>削除</button>
               </div>
               {editDef && (
                 <>
@@ -1808,29 +2019,12 @@ export default function Wme() {
                     <label>名前 <input type="text" value={editDef.name} onChange={(e) => patchCharaDef(editDef.id, { name: e.target.value })} /></label>
                     <label>色 <input type="color" value={editDef.color} onChange={(e) => patchCharaDef(editDef.id, { color: e.target.value })} /></label>
                   </div>
-                  <div className="wme-genrow">
-                    <label>声
-                      <select value={editDef.voiceId} onChange={(e) => patchCharaDef(editDef.id, { voiceId: e.target.value })}>
-                        <optgroup label="Aq2（純正AquesTalk2）">
-                          {AQ2_VOICES.map((v) => <option key={v.phont} value={`aq2:${v.phont}`}>{v.label}</option>)}
-                        </optgroup>
-                        <optgroup label="Aq1（同梱・Legacy）">
-                          {AQ1_VOICES.map((v) => <option key={v} value={v}>{AQ1_LABEL[v]}</option>)}
-                        </optgroup>
-                      </select>
-                    </label>
-                  </div>
-                  <div className="wme-genrow">
-                    <label>速さ <NumField min={50} max={300} value={editDef.speed} onCommit={(n) => patchCharaDef(editDef.id, { speed: n })} /></label>
-                    <label>ピッチ <NumField min={50} max={200} value={editDef.pitch} onCommit={(n) => patchCharaDef(editDef.id, { pitch: n })} /></label>
-                    <label>抑揚 <NumField min={0} max={200} value={editDef.intonation ?? 100} onCommit={(n) => patchCharaDef(editDef.id, { intonation: n })} /></label>
-                  </div>
-                  <p className="hint">タイムラインのセリフは、このキャラ色で表示されます。声・速さ・ピッチ・抑揚は、このキャラを選んだセリフの初期値になります。表情・口パクの割り当ては、立ち絵アイテムの「PSD設定」からキャラごとに設定します。</p>
+                  <p className="hint">タイムラインのセリフは、このキャラ色で表示されます。表情・口パクの割り当ては、立ち絵アイテムの「PSD設定」からキャラごとに設定します。</p>
                 </>
               )}
               <div className="wme-modal-closebar">
                 <span>キャラクター設定</span>
-                <button className="btn" onClick={() => setCharaModalOpen(false)}>✕ 閉じる</button>
+                <button className="button btn" onClick={() => setCharaModalOpen(false)}>✕ 閉じる</button>
               </div>
             </div>
           </div>
@@ -1841,40 +2035,63 @@ export default function Wme() {
         <div className="wme-itemctx" style={{ left: Math.min(itemCtx.x, window.innerWidth - 190), top: Math.min(itemCtx.y, window.innerHeight - 200) }}>
           <button onClick={() => { splitItem(it); setItemCtx(null) }}>✂ 再生位置で分割</button>
           <button onClick={() => { duplicateItem(it); setItemCtx(null) }}>📄 複製</button>
-          {it.kind === 'serif' && <button onClick={() => { void generateSerif(it); setItemCtx(null) }}>🗣 音声を生成</button>}
+          <button onClick={() => { clipboardRef.current = JSON.parse(JSON.stringify(it)) as YmmItem; setItemCtx(null); setStatusMsg('コピーしました') }}>📋 コピー</button>
+          <button onClick={() => { pasteItem(); setItemCtx(null) }}>📥 貼り付け（再生位置へ）</button>
           <button onClick={() => { deleteItem(it.id); setItemCtx(null) }}>🗑 削除</button>
         </div>
       ) })()}
+
+      {helpOpen && (
+        <div className="wme-modal-backdrop" onClick={() => setHelpOpen(false)}>
+          <div className="wme-modal" role="dialog" aria-modal="true" aria-label="使い方" onClick={(e) => e.stopPropagation()}>
+            <div className="wme-modal-head">
+              <span>使い方・ショートカット</span>
+              <button className="button btn" onClick={() => setHelpOpen(false)}>✕ 閉じる</button>
+            </div>
+            <div className="wme-modal-body">
+              <div className="wme-psd-sec">基本の流れ</div>
+              <p className="hint">1. 下のバーからアイテム（テキスト・立ち絵・画像・音声など）を追加します。ファイルのドラッグ＆ドロップでも追加できます。<br />2. タイムラインでアイテムをドラッグして並べ、右端を引っ張ると長さを変えられます。<br />3. アイテムを選ぶと、右のパネル（スマホでは下）で位置・大きさ・色などを調整できます。<br />4. 「＋中間点を追加」でキーフレームを打ち、◆をドラッグすると動きが作れます。動き方はキーごとにイージング（ベジェ曲線も可）を選べます。<br />5. できたら「MP4書き出し」で動画にします。プロジェクトはこの端末に自動保存されます。</p>
+              <div className="wme-psd-sec">Animatorの機能</div>
+              <p className="hint">・ベジェ曲線：キーのイージングで「ベジェ曲線」を選ぶと、カーブを直接描いて動きを調整できます。<br />・映像エフェクト：影・グロー・縁取り・ぼかし・色調補正・色反転・振動をアイテムごとに重ねられます。<br />・カメラ制御／グループ制御：そのアイテムより下のレイヤー全体をまとめて動かせます。<br />・フェード／タイプライター：プロパティの「フェード・文字送り」から設定できます。</p>
+              <div className="wme-psd-sec">ショートカット（PC）</div>
+              <p className="hint">Space：再生／停止　←→：コマ送り（Shiftで1秒）　Home／End：先頭／末尾<br />Ctrl+Z／Ctrl+Shift+Z：元に戻す／やり直し　Ctrl+D：複製　Ctrl+C／Ctrl+V：コピー／貼り付け　Delete：削除</p>
+              <div className="wme-psd-sec">注意</div>
+              <p className="hint">この単独版は音声合成（AquesTalk）を搭載していません。セリフは字幕として表示されます。声付きで作りたい場合はWebX版のWMEをご利用ください。データはこの端末のブラウザ内に保存され、外部に送信されません。</p>
+              <button className="button btn accent wme-closebtn-bottom" onClick={() => setHelpOpen(false)}>閉じる</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {importOpen && (
         <div className="wme-modal-backdrop" onClick={() => setImportOpen(false)}>
           <div className="wme-modal" onClick={(e) => e.stopPropagation()}>
             <div className="wme-modal-head">
               <span>セリフを取り込む</span>
-              <button className="btn" onClick={() => setImportOpen(false)}>✕ 閉じる</button>
+              <button className="button btn" onClick={() => setImportOpen(false)}>✕ 閉じる</button>
             </div>
             <div className="wme-modal-body">
-              <p className="hint">CSVや各アプリのデータから、セリフを再生ヘッドの位置から順に自動配置します。キャラ名が一致すればそのキャラに、無ければ新しいキャラを作ります。音声を1つずつ生成し、実測の長さで並べるので空白や重なりはできません（生成に失敗した行だけ文字数からの目安になります）。</p>
+              <p className="hint">CSVや各アプリのデータから、セリフを再生ヘッドの位置から順に自動配置します。キャラ名が一致すればそのキャラに、無ければ新しいキャラを作ります。長さは文字数からの目安で並べるので、空白や重なりはできません（長さは後からタイムラインで調整できます）。</p>
               <div className="wme-psd-sec">CSVファイルから</div>
               <div className="wme-genrow">
-                <button className="btn" onClick={() => csvInputRef.current?.click()}>📄 CSV／テキストファイルを選ぶ</button>
+                <button className="button btn" onClick={() => csvInputRef.current?.click()}>📄 CSV／テキストファイルを選ぶ</button>
                 <span className="hint">形式：1行ごとに「キャラ名,セリフ」（キャラ名は省略可）</span>
               </div>
               <input ref={csvInputRef} type="file" accept=".csv,.txt" style={{ display: 'none' }} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void f.text().then((t) => importCsvText(t, 'CSV')) }} />
               <div className="wme-psd-sec">ゆっくりボイスメーカー（YVM）から</div>
               <div className="wme-genrow">
-                <button className="btn" onClick={importFromYvm}>保存データを取り込む</button>
+                <button className="button btn" onClick={importFromYvm}>保存データを取り込む</button>
                 <span className="hint">声・速さ・ピッチもキャラ設定に反映します</span>
               </div>
               <div className="wme-psd-sec">YMM4辞書CSVアプリから</div>
               {ymmFiles.length === 0 ? <p className="hint">辞書ファイルが見つかりませんでした</p> : ymmFiles.map((f) => (
                 <div className="wme-genrow" key={f.id}>
-                  <button className="btn" onClick={() => void importSerifRows(f.rows.map((r) => ({ name: r.charId, text: r.text })), `YMM4辞書「${f.name}」`)}>🗣 {f.name}（{f.rows.length}行）</button>
+                  <button className="button btn" onClick={() => void importSerifRows(f.rows.map((r) => ({ name: r.charId, text: r.text })), `YMM4辞書「${f.name}」`)}>🗣 {f.name}（{f.rows.length}行）</button>
                 </div>
               ))}
               <div className="wme-modal-closebar">
                 <span>セリフを取り込む</span>
-                <button className="btn" onClick={() => setImportOpen(false)}>✕ 閉じる</button>
+                <button className="button btn" onClick={() => setImportOpen(false)}>✕ 閉じる</button>
               </div>
             </div>
           </div>
@@ -1886,31 +2103,31 @@ export default function Wme() {
           <div className="wme-modal" onClick={(e) => e.stopPropagation()}>
             <div className="wme-modal-head">
               <span>PSDレイヤー設定（{selectedPsd.layers.length}枚）</span>
-              <button className="btn" onClick={() => setPsdModalOpen(false)}>✕ 閉じる</button>
+              <button className="button btn" onClick={() => setPsdModalOpen(false)}>✕ 閉じる</button>
             </div>
             <div className="wme-modal-body">
                           <div className="wme-modal-closebar">
                             <span>PSDレイヤー設定</span>
-                            <button className="btn" onClick={() => setPsdModalOpen(false)}>✕ 閉じる</button>
+                            <button className="button btn" onClick={() => setPsdModalOpen(false)}>✕ 閉じる</button>
                           </div>
                           <div className="wme-psd-sec">キャラ設定・管理</div>
                           <div className="wme-genrow">
                             <select value={selectedCharaDef.id} onChange={(e) => patchItem(selected.id, { charId: e.target.value })}>
                               {project.charas.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
                             </select>
-                            <button className="btn" onClick={() => {
+                            <button className="button btn" onClick={() => {
                               const palette = ['#e5484d', '#f5a524', '#3e9b4f', '#4361ee', '#9b5de5', '#ef476f', '#118ab2', '#6c757d']
                               const nc = { id: ymmUid(), name: '新しいキャラ', voiceId: 'f1', speed: 100, pitch: 100, intonation: 100, color: palette[project.charas.length % palette.length], expressions: { '通常': [] as string[] } }
                               setProject((p) => ({ ...p, charas: [...p.charas, nc], updatedAt: Date.now() }))
                               patchItem(selected.id, { charId: nc.id })
                             }}>＋ 新規キャラ</button>
-                            <button className="btn" onClick={() => {
+                            <button className="button btn" onClick={() => {
                               const s = selectedCharaDef
                               const nc = { ...s, id: ymmUid(), name: `${s.name} のコピー`, expressions: s.expressions ? Object.fromEntries(Object.entries(s.expressions).map(([k, v]) => [k, [...v]])) : undefined, mouthOpen: s.mouthOpen ? [...s.mouthOpen] : undefined, mouthClosed: s.mouthClosed ? [...s.mouthClosed] : undefined }
                               setProject((p) => ({ ...p, charas: [...p.charas, nc], updatedAt: Date.now() }))
                               patchItem(selected.id, { charId: nc.id })
                             }}>複製</button>
-                            <button className="btn" disabled={project.charas.length <= 1} onClick={() => {
+                            <button className="button btn" disabled={project.charas.length <= 1} onClick={() => {
                               const rest = project.charas.filter((c) => c.id !== selectedCharaDef.id)
                               if (rest.length === 0) return
                               const fallbackId = rest[0].id
@@ -1926,26 +2143,9 @@ export default function Wme() {
                             <label>名前 <input type="text" value={selectedCharaDef.name} onChange={(e) => patchCharaDef(selectedCharaDef.id, { name: e.target.value })} /></label>
                             <label>色 <input type="color" value={selectedCharaDef.color} onChange={(e) => patchCharaDef(selectedCharaDef.id, { color: e.target.value })} /></label>
                           </div>
-                          <div className="wme-genrow">
-                            <label>声
-                              <select value={selectedCharaDef.voiceId} onChange={(e) => patchCharaDef(selectedCharaDef.id, { voiceId: e.target.value })}>
-                                <optgroup label="Aq2（純正AquesTalk2）">
-                                  {AQ2_VOICES.map((v) => <option key={v.phont} value={`aq2:${v.phont}`}>{v.label}</option>)}
-                                </optgroup>
-                                <optgroup label="Aq1（同梱・Legacy）">
-                                  {AQ1_VOICES.map((v) => <option key={v} value={v}>{AQ1_LABEL[v]}</option>)}
-                                </optgroup>
-                              </select>
-                            </label>
-                          </div>
-                          <div className="wme-genrow">
-                            <label>速さ <NumField min={50} max={300} value={selectedCharaDef.speed} onCommit={(n) => patchCharaDef(selectedCharaDef.id, { speed: n })} /></label>
-                            <label>ピッチ <NumField min={50} max={200} value={selectedCharaDef.pitch} onCommit={(n) => patchCharaDef(selectedCharaDef.id, { pitch: n })} /></label>
-                            <label>抑揚 <NumField min={0} max={200} value={selectedCharaDef.intonation ?? 100} onCommit={(n) => patchCharaDef(selectedCharaDef.id, { intonation: n })} /></label>
-                          </div>
-                          <p className="hint">キャラを切り替えると、この立ち絵に割り当てるキャラが変わります。声・速さ・ピッチ・抑揚は、このキャラを選んだセリフの初期値になります。表情・口パクの割り当てはキャラごとに保存されます。</p>
+                          <p className="hint">キャラを切り替えると、この立ち絵に割り当てるキャラが変わります。表情・口パクの割り当てはキャラごとに保存されます。</p>
                           {psdDiag && <p className="hint">診断：PSD {psdDiag.docW}×{psdDiag.docH} / 画像ありレイヤー {psdDiag.withCanvas}/{psdDiag.layers}枚 / 合成の不透明度 {psdDiag.pct}%{psdDiag.fallback ? ' / ⚠レイヤー合成がこの環境で効いていないため合成済み画像で代用表示中（レイヤーの表示切替は反映されません）' : ''}</p>}
-                          <button className="btn" onClick={() => { clearPsdCaches(); setAssetTick((v) => v + 1); setStatusMsg('PSDの表示を再生成しました') }}>🔄 表示を再生成</button>
+                          <button className="button btn" onClick={() => { clearPsdCaches(); setAssetTick((v) => v + 1); setStatusMsg('PSDの表示を再生成しました') }}>🔄 表示を再生成</button>
                           <div className="wme-psd-sec">レイヤー設定（1行で全部の割り当て）</div>
                           <div className="wme-genrow">
                             <span>表情プリセット：</span>
@@ -1953,7 +2153,7 @@ export default function Wme() {
                               {Object.keys(selectedCharaDef.expressions ?? { '通常': [] }).map((n) => <option key={n} value={n}>{n}</option>)}
                             </select>
                             <input type="text" placeholder="新しい表情名" value={newExprName} onChange={(e) => setNewExprName(e.target.value)} />
-                            <button className="btn" onClick={() => {
+                            <button className="button btn" onClick={() => {
                               const name = newExprName.trim()
                               if (!name) return
                               patchCharaDef(selectedCharaDef.id, { expressions: { ...(selectedCharaDef.expressions ?? {}), [name]: [] } })
@@ -1961,9 +2161,9 @@ export default function Wme() {
                             }}>追加</button>
                           </div>
                           <div className="wme-genrow">
-                            <button className="btn" onClick={() => patchItem(selected.id, { baseLayers: selectedPsd.layers.map((l) => l.name) })}>土台を全て表示</button>
-                            <button className="btn" onClick={() => patchItem(selected.id, { baseLayers: [] })}>土台を全て隠す</button>
-                            {selected.baseLayers && <button className="btn" onClick={() => patchItem(selected.id, { baseLayers: undefined })}>ファイルの初期表示に戻す</button>}
+                            <button className="button btn" onClick={() => patchItem(selected.id, { baseLayers: selectedPsd.layers.map((l) => l.name) })}>土台を全て表示</button>
+                            <button className="button btn" onClick={() => patchItem(selected.id, { baseLayers: [] })}>土台を全て隠す</button>
+                            {selected.baseLayers && <button className="button btn" onClick={() => patchItem(selected.id, { baseLayers: undefined })}>ファイルの初期表示に戻す</button>}
                           </div>
                           <div className="wme-layerlist wme-layerlist-tall">
                             <div className="wme-layerrow wme-layerhead">
@@ -1997,7 +2197,7 @@ export default function Wme() {
                             })}
                           </div>
                           <p className="hint">「表示」＝土台（初期表示、未設定ならファイルの表示状態）。「表情」は編集中のプリセット（{exprEdit}）へ追加で重ねるレイヤー、「口開／口閉」はセリフ中だけ差し替える口パク用です。</p>
-                          <button className="btn wme-closebtn-bottom" onClick={() => setPsdModalOpen(false)}>✕ 閉じる</button>
+                          <button className="button btn wme-closebtn-bottom" onClick={() => setPsdModalOpen(false)}>✕ 閉じる</button>
                         
             </div>
           </div>
@@ -2013,7 +2213,7 @@ export default function Wme() {
         onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void onFontFile(f) }} />
       <input id="wme-file-variants" type="file" multiple hidden
         onChange={(e) => { const fs = e.target.files; e.target.value = ''; if (fs && fs.length > 0) void onVariantFiles(fs) }} />
-      <p className="hint wme-foot-hint">WME：茶番劇が作れる動画編集セット（セリフ音声・立ち絵PSD＋口パク・BGM・MP4書き出し）。Aquestalkのプログラムを使用しています。</p>
+      <p className="hint wme-foot-hint">WME-Animator：ベジェ曲線・中間点・カメラ制御・映像エフェクトで作る、モーショングラフィックス特化の動画編集アプリ（立ち絵PSD＋口パク・字幕・BGM・MP4書き出し）。音声合成は搭載していません。プロジェクトはこの端末に自動保存されます。</p>
     </div>
   )
 }
