@@ -146,3 +146,15 @@ html[data-theme="dark"] .wme-layerhead { background: #26262c; }
 @media (min-width: 901px) and (max-width: 1200px) {
   .wme-props { flex-basis: 280px; }
 }
+
+/* ===== WME 1.1.0: YMM4風メニューバー／右クリック／レイヤーボタン ===== */
+.wme-menubar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 6px 8px; background: #efe9dc; border-bottom: 1px solid rgba(0,0,0,.08); flex: none; }
+.wme-menu-sep { width: 1px; align-self: stretch; background: rgba(0,0,0,.15); margin: 0 2px; }
+.wme-menu-note { font-size: 11px; opacity: .6; margin-left: auto; }
+.wme-itemctx { position: fixed; z-index: 300; min-width: 170px; background: #fffdf7; border: 1px solid rgba(0,0,0,.18); border-radius: 10px; box-shadow: 0 12px 30px rgba(0,0,0,.3); padding: 4px; display: flex; flex-direction: column; }
+.wme-itemctx button { border: 0; background: transparent; text-align: left; padding: 7px 10px; border-radius: 7px; cursor: pointer; font-size: 13px; color: #2a2723; }
+.wme-itemctx button:hover { background: rgba(43,87,154,.12); }
+.wme-layerbtn { border: 0; background: transparent; cursor: pointer; font-size: 10px; padding: 0 1px; line-height: 1; }
+html[data-theme="dark"] .wme-menubar { background: #26262c; }
+html[data-theme="dark"] .wme-itemctx { background: #26262c; border-color: rgba(255,255,255,.2); }
+html[data-theme="dark"] .wme-itemctx button { color: #f0ead8; }

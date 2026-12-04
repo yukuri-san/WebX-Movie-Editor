@@ -24,7 +24,23 @@ export function frameSize(s: YmmProjectSettings): { width: number; height: numbe
 }
 
 // ---------- アイテム ----------
-export type YmmItemKind = 'serif' | 'chara' | 'image' | 'text' | 'audio'
+export type YmmItemKind = 'serif' | 'chara' | 'image' | 'text' | 'audio' | 'camera' | 'group'
+
+/** 映像エフェクト（主に WME-Animator で編集する。数値は画面サイズ比） */
+export type YmmEffectType = 'shadow' | 'glow' | 'outline' | 'blur' | 'color' | 'invert' | 'shake'
+export interface YmmEffect {
+  id: string
+  type: YmmEffectType
+  color?: string // shadow/glow/outline の色
+  blur?: number // ぼけ量（画面高さ比）
+  x?: number // 影のずれX（画面幅比）
+  y?: number // 影のずれY（画面高さ比）
+  size?: number // outline の太さ（画面高さ比）/ shake の振幅（画面幅比）
+  brightness?: number // color: 1=そのまま
+  contrast?: number
+  saturate?: number
+  hue?: number // 度
+}
 
 export interface YmmItemBase {
   id: string
@@ -55,13 +71,70 @@ export interface YmmSerifItem extends YmmItemBase {
 }
 
 /** キーフレーム：アイテム内相対時刻 t（秒）での位置・大きさ。easing はこのキーから次のキーへの区間に適用 */
-export type YmmEasing = 'linear' | 'smooth' | 'accel' | 'decel'
+export type YmmEasing = 'linear' | 'smooth' | 'accel' | 'decel' | 'inout' | 'back' | 'bounce' | 'bezier'
 export interface YmmKeyframe {
   t: number
   x: number
   y: number
   scale: number
+  z?: number // 奥行き（0=そのまま、+で手前・大きく、-で奥・小さく）
+  rot?: number // 回転（度）
+  opacity?: number // 0..1
+  bezier?: [number, number, number, number] // easing='bezier' のときの制御点 (x1, y1, x2, y2)
   easing: YmmEasing
+}
+
+/** CSS cubic-bezier 相当：制御点 (x1,y1),(x2,y2) で進行度 x を変換する（y は 0..1 を超えてもよい） */
+export function cubicBezierEase(points: [number, number, number, number], x: number): number {
+  const [x1, y1, x2, y2] = points
+  if (x <= 0) return 0
+  if (x >= 1) return 1
+  const cx = 3 * x1
+  const bx = 3 * (x2 - x1) - cx
+  const ax = 1 - cx - bx
+  const cy = 3 * y1
+  const by = 3 * (y2 - y1) - cy
+  const ay = 1 - cy - by
+  const sampleX = (t: number) => ((ax * t + bx) * t + cx) * t
+  const sampleY = (t: number) => ((ay * t + by) * t + cy) * t
+  const sampleDX = (t: number) => (3 * ax * t + 2 * bx) * t + cx
+  let t = x
+  for (let i = 0; i < 5; i++) {
+    const err = sampleX(t) - x
+    if (Math.abs(err) < 1e-4) return sampleY(t)
+    const d = sampleDX(t)
+    if (Math.abs(d) < 1e-4) break
+    t -= err / d
+  }
+  let lo = 0
+  let hi = 1
+  t = x
+  while (hi - lo > 1e-4) {
+    if (sampleX(t) < x) lo = t
+    else hi = t
+    t = (lo + hi) / 2
+  }
+  return sampleY(t)
+}
+
+/** イージング（AviUtlの移動方式相当）：区間の進行度 u(0..1) を変換する */
+export function applyEasing(easing: YmmEasing, u: number, bezier?: [number, number, number, number]): number {
+  switch (easing) {
+    case 'smooth': return u * u * (3 - 2 * u)
+    case 'accel': return u * u
+    case 'decel': return 1 - (1 - u) * (1 - u)
+    case 'inout': return u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2
+    case 'back': { const c1 = 1.70158; const c3 = c1 + 1; return 1 + c3 * Math.pow(u - 1, 3) + c1 * Math.pow(u - 1, 2) }
+    case 'bezier': return bezier ? cubicBezierEase(bezier, u) : u
+    case 'bounce': {
+      const n1 = 7.5625; const d1 = 2.75
+      if (u < 1 / d1) return n1 * u * u
+      if (u < 2 / d1) return n1 * (u -= 1.5 / d1) * u + 0.75
+      if (u < 2.5 / d1) return n1 * (u -= 2.25 / d1) * u + 0.9375
+      return n1 * (u -= 2.625 / d1) * u + 0.984375
+    }
+    default: return u
+  }
 }
 
 /** 立ち絵：画像 or PSD。表情プリセットと口パクを持つ */
@@ -73,6 +146,10 @@ export interface YmmCharaItem extends YmmItemBase {
   x: number // 0..1（中心基準の相対座標）
   y: number
   scale: number // 画面高さに対する割合 0..2
+  z?: number // 奥行き（0=そのまま、+で手前・大きく、-で奥・小さく）
+  rot?: number // 回転（度）
+  opacity?: number // 0..1（未指定は1）
+  effects?: YmmEffect[]
   expression: string // 表情プリセット名
   lipSync: boolean // セリフ中に口パクするか
   keyframes?: YmmKeyframe[] // ある場合は x/y/scale より優先
@@ -91,40 +168,56 @@ export interface YmmImageItem extends YmmItemBase {
   x: number
   y: number
   scale: number
+  z?: number // 奥行き
+  rot?: number // 回転（度）
   opacity: number // 0..1
+  effects?: YmmEffect[]
   keyframes?: YmmKeyframe[]
 }
 
-/** 時刻 t におけるアイテムの位置・大きさ（キーフレーム補間） */
-export function evalItemPos(
-  it: { x: number; y: number; scale: number; start: number; keyframes?: YmmKeyframe[] },
+/** 時刻 t におけるアニメーション値（キーフレーム補間・イージング適用） */
+export interface YmmAnim { x: number; y: number; z: number; scale: number; rot: number; opacity: number }
+
+export function evalItemAnim(
+  it: { x: number; y: number; scale?: number; z?: number; rot?: number; opacity?: number; start: number; keyframes?: YmmKeyframe[] },
   t: number,
-): { x: number; y: number; scale: number } {
+): YmmAnim {
+  const base: YmmAnim = { x: it.x, y: it.y, z: it.z ?? 0, scale: it.scale ?? 1, rot: it.rot ?? 0, opacity: it.opacity ?? 1 }
   const kfs = it.keyframes
-  if (!kfs || kfs.length === 0) return { x: it.x, y: it.y, scale: it.scale }
+  if (!kfs || kfs.length === 0) return base
   const sorted = [...kfs].sort((a, b) => a.t - b.t)
   const rel = t - it.start
-  const first = sorted[0]
-  const last = sorted[sorted.length - 1]
-  if (rel <= first.t) return { x: first.x, y: first.y, scale: first.scale }
-  if (rel >= last.t) return { x: last.x, y: last.y, scale: last.scale }
+  const norm = (k: YmmKeyframe): YmmAnim => ({ x: k.x, y: k.y, z: k.z ?? base.z, scale: k.scale, rot: k.rot ?? base.rot, opacity: k.opacity ?? base.opacity })
+  if (rel <= sorted[0].t) return norm(sorted[0])
+  if (rel >= sorted[sorted.length - 1].t) return norm(sorted[sorted.length - 1])
   for (let i = 0; i < sorted.length - 1; i++) {
     const a = sorted[i]
     const b = sorted[i + 1]
     if (rel >= a.t && rel <= b.t) {
       const span = b.t - a.t
-      let u = span > 0 ? (rel - a.t) / span : 0
-      if (a.easing === 'smooth') u = u * u * (3 - 2 * u)
-      else if (a.easing === 'accel') u = u * u
-      else if (a.easing === 'decel') u = 1 - (1 - u) * (1 - u)
+      const u = applyEasing(a.easing, span > 0 ? (rel - a.t) / span : 0, a.bezier)
+      const A = norm(a)
+      const B = norm(b)
       return {
-        x: a.x + (b.x - a.x) * u,
-        y: a.y + (b.y - a.y) * u,
-        scale: a.scale + (b.scale - a.scale) * u,
+        x: A.x + (B.x - A.x) * u,
+        y: A.y + (B.y - A.y) * u,
+        z: A.z + (B.z - A.z) * u,
+        scale: A.scale + (B.scale - A.scale) * u,
+        rot: A.rot + (B.rot - A.rot) * u,
+        opacity: A.opacity + (B.opacity - A.opacity) * u,
       }
     }
   }
-  return { x: last.x, y: last.y, scale: last.scale }
+  return norm(sorted[sorted.length - 1])
+}
+
+/** 時刻 t におけるアイテムの位置・大きさ（evalItemAnim の部分集合） */
+export function evalItemPos(
+  it: { x: number; y: number; scale: number; start: number; keyframes?: YmmKeyframe[] },
+  t: number,
+): { x: number; y: number; scale: number } {
+  const a = evalItemAnim(it, t)
+  return { x: a.x, y: a.y, scale: a.scale }
 }
 
 export interface YmmTextItem extends YmmItemBase {
@@ -136,6 +229,35 @@ export interface YmmTextItem extends YmmItemBase {
   color: string
   bold: boolean
   font?: string // '' = ゴシック / 'serif' = 明朝 / それ以外はカスタムフォントID
+  scale?: number // fontSize への倍率（未指定は1）
+  z?: number // 奥行き
+  rot?: number // 回転（度）
+  opacity?: number // 0..1（未指定は1）
+  effects?: YmmEffect[]
+  keyframes?: YmmKeyframe[]
+}
+
+/** カメラ制御（AviUtl相当）：有効な時間帯、自分のレイヤーより下（番号が大きい側）のレイヤー全体に効く */
+export interface YmmCameraItem extends YmmItemBase {
+  kind: 'camera'
+  x: number // 注視点（0.5, 0.5 が画面中央）
+  y: number
+  scale: number // 拡大率（1=等倍）
+  z?: number // 奥行きズーム（拡大率へ加算的に効く）
+  rot?: number // 回転（度）
+  keyframes?: YmmKeyframe[]
+}
+
+/** グループ制御（AviUtl相当）：有効な時間帯、自分のレイヤーより下（番号が大きい側）のレイヤー全体をまとめて動かす */
+export interface YmmGroupItem extends YmmItemBase {
+  kind: 'group'
+  x: number // 中心（0.5, 0.5 で無移動）
+  y: number
+  scale: number
+  z?: number
+  rot?: number // 回転（度）
+  opacity: number // 0..1
+  keyframes?: YmmKeyframe[]
 }
 
 /** 音声/BGM：ファイル読み込み */
@@ -148,7 +270,7 @@ export interface YmmAudioItem extends YmmItemBase {
   offset?: number // 分割で生まれた後半アイテム用：素材の再生開始位置（秒）
 }
 
-export type YmmItem = YmmSerifItem | YmmCharaItem | YmmImageItem | YmmTextItem | YmmAudioItem
+export type YmmItem = YmmSerifItem | YmmCharaItem | YmmImageItem | YmmTextItem | YmmAudioItem | YmmCameraItem | YmmGroupItem
 
 // ---------- キャラ定義 ----------
 export interface YmmCharaDef {
@@ -174,6 +296,8 @@ export interface YmmProject {
   settings: YmmProjectSettings
   items: YmmItem[]
   charas: YmmCharaDef[]
+  hiddenLayers?: number[]
+  lockedLayers?: number[]
   updatedAt: number
 }
 
@@ -207,6 +331,7 @@ export function projectDuration(p: YmmProject): number {
 /** 指定時刻に有効なアイテムをレイヤー順（奥→手前）で返す */
 export function activeItems(p: YmmProject, t: number): YmmItem[] {
   return p.items
+    .filter((it) => !(p.hiddenLayers ?? []).includes(it.layer))
     .filter((it) => t >= it.start && t < it.start + it.length)
     .sort((a, b) => a.layer - b.layer)
 }
