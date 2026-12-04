@@ -274,6 +274,8 @@ export interface YmmAudioItem extends YmmItemBase {
   name: string
   volume: number // 0..1
   loop: boolean
+  fadeIn?: number // 秒
+  fadeOut?: number // 秒
   offset?: number // 分割で生まれた後半アイテム用：素材の再生開始位置（秒）
 }
 

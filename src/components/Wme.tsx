@@ -22,6 +22,9 @@ const assetStore = createStore('wme-sa-assets', 'kv')
 const KIND_LABEL: Record<YmmItem['kind'], string> = {
   serif: 'セリフ', chara: '立ち絵', image: '画像', text: 'テキスト', audio: '音声', camera: 'カメラ制御', group: 'グループ制御',
 }
+const KIND_ICON: Record<YmmItem['kind'], string> = {
+  serif: '💬', chara: '🎭', image: '🖼', text: '🔤', audio: '🎵', camera: '🎥', group: '🗂',
+}
 const KIND_COLOR: Record<YmmItem['kind'], string> = {
   serif: '#7c5cd6', chara: '#2f9e6e', image: '#3e7cb1', text: '#c7742c', audio: '#8a6d3b', camera: '#b03a5b', group: '#5b7f3a',
 }
@@ -104,6 +107,28 @@ function BezierEditor({ value, onChange }: { value: [number, number, number, num
       <span className="hint">ベジェ ({value[0]}, {value[1]}) / ({value[2]}, {value[3]})</span>
     </div>
   )
+}
+
+function fadeVolumeAt(volume: number, length: number, fadeIn: number, fadeOut: number, rel: number): number {
+  let v = volume
+  if (fadeIn > 0) v *= Math.min(1, Math.max(0, rel / fadeIn))
+  if (fadeOut > 0) v *= Math.min(1, Math.max(0, (length - rel) / fadeOut))
+  return v
+}
+
+/** 音声パラメータへフェードのランプを設定する。t0Abs=鳴り始めの絶対時刻、rel0=アイテム内開始位置、len=アイテム長 */
+function applyFadeRamps(param: AudioParam, volume: number, length: number, fadeIn: number, fadeOut: number, t0Abs: number, rel0: number) {
+  if (fadeIn <= 0 && fadeOut <= 0) { param.value = volume; return }
+  const volAt = (rel: number) => fadeVolumeAt(volume, length, fadeIn, fadeOut, rel)
+  const pts: [number, number][] = [[t0Abs, volAt(rel0)]]
+  if (fadeIn > 0 && rel0 < fadeIn) pts.push([t0Abs + (fadeIn - rel0), volAt(fadeIn)])
+  if (fadeOut > 0) {
+    const relF = length - fadeOut
+    if (relF > rel0 && relF > fadeIn) pts.push([t0Abs + (relF - rel0), volAt(relF)])
+    pts.push([t0Abs + (length - rel0), 0])
+  }
+  param.setValueAtTime(pts[0][1], Math.max(0, pts[0][0]))
+  for (let i = 1; i < pts.length; i++) param.linearRampToValueAtTime(pts[i][1], Math.max(0, pts[i][0]))
 }
 
 function fadeFactor(it: { start: number; length: number; fadeIn?: number; fadeOut?: number }, t: number): number {
@@ -412,6 +437,7 @@ export default function Wme() {
   }, [popContainer])
 
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const previewRef = useRef<HTMLDivElement>(null)
   const rafRef = useRef(0)
   const lastRef = useRef(0)
   const imagesRef = useRef(new Map<string, ImgLike>())
@@ -772,17 +798,18 @@ export default function Wme() {
     const ctx = actxRef.current
     if (ctx.state === 'suspended') await ctx.resume()
     const now = ctx.currentTime
-    const schedule = async (key: string, start: number, length: number, volume: number, loop: boolean, mediaOffset = 0) => {
+    const schedule = async (key: string, start: number, length: number, volume: number, loop: boolean, mediaOffset = 0, fadeIn = 0, fadeOut = 0) => {
       if (start + length <= fromTime) return
       const buf = await ensureBuffer(key)
       if (!buf) return
       const src = ctx.createBufferSource()
       src.buffer = buf
       const gain = ctx.createGain()
-      gain.gain.value = volume
       src.connect(gain); gain.connect(ctx.destination)
       const offset = Math.max(0, fromTime - start) + mediaOffset
       const delay = Math.max(0, start - fromTime)
+      if (loop) gain.gain.value = volume
+      else applyFadeRamps(gain.gain, volume, length, fadeIn, fadeOut, now + delay, Math.max(0, fromTime - start))
       try {
         if (loop) {
           src.loop = true
@@ -797,7 +824,7 @@ export default function Wme() {
     for (const it of proj.items) {
       if ((proj.hiddenLayers ?? []).includes(it.layer)) continue
       if (it.kind === 'serif' && it.audioKey) void schedule(it.audioKey, it.start, it.length, 1, false, it.audioOffset ?? 0)
-      else if (it.kind === 'audio' && it.assetKey) void schedule(it.assetKey, it.start, it.length, it.volume, it.loop, it.offset ?? 0)
+      else if (it.kind === 'audio' && it.assetKey) void schedule(it.assetKey, it.start, it.length, it.volume, it.loop, it.offset ?? 0, it.fadeIn ?? 0, it.fadeOut ?? 0)
     }
   }, [ensureBuffer, stopAudio])
 
@@ -1180,22 +1207,23 @@ export default function Wme() {
     const SR = 44100
     // 音声ミックス（OfflineAudioContext）
     const off = new OfflineAudioContext(2, Math.ceil(duration * SR), SR)
-    const mixOne = async (key: string, start: number, length: number, volume: number, loop: boolean, mediaOffset = 0) => {
+    const mixOne = async (key: string, start: number, length: number, volume: number, loop: boolean, mediaOffset = 0, fadeIn = 0, fadeOut = 0, itemOffset = 0) => {
       const data = await idbGet(key, assetStore) as ArrayBuffer | undefined
       if (!data) return
       const buf = await off.decodeAudioData(data.slice(0))
       const src = off.createBufferSource()
       src.buffer = buf
       const g = off.createGain()
-      g.gain.value = volume
       src.connect(g); g.connect(off.destination)
+      if (loop) g.gain.value = volume
+      else applyFadeRamps(g.gain, volume, length, fadeIn, fadeOut, start, mediaOffset - itemOffset)
       if (loop) { src.loop = true; src.start(start, mediaOffset % buf.duration, length) }
       else if (mediaOffset < buf.duration) src.start(start, mediaOffset, length)
     }
     for (const it of project.items) {
       if ((project.hiddenLayers ?? []).includes(it.layer)) continue
       if (it.kind === 'serif' && it.audioKey) await mixOne(it.audioKey, it.start, it.length, 1, false, it.audioOffset ?? 0)
-      else if (it.kind === 'audio' && it.assetKey) await mixOne(it.assetKey, it.start, it.length, it.volume, it.loop, it.offset ?? 0)
+      else if (it.kind === 'audio' && it.assetKey) await mixOne(it.assetKey, it.start, it.length, it.volume, it.loop, it.offset ?? 0, it.fadeIn ?? 0, it.fadeOut ?? 0, it.offset ?? 0)
     }
     return off.startRendering()
   }
@@ -1223,8 +1251,12 @@ export default function Wme() {
       const src = actx.createBufferSource()
       src.buffer = buf
       const g = actx.createGain()
-      g.gain.value = it.kind === 'audio' ? it.volume : 1
       src.connect(g); g.connect(dest)
+      if (it.kind === 'audio' && !it.loop && ((it.fadeIn ?? 0) > 0 || (it.fadeOut ?? 0) > 0)) {
+        applyFadeRamps(g.gain, it.volume, it.length, it.fadeIn ?? 0, it.fadeOut ?? 0, t0 + it.start, 0)
+      } else {
+        g.gain.value = it.kind === 'audio' ? it.volume : 1
+      }
       const mediaOffset = it.kind === 'serif' ? (it.audioOffset ?? 0) : it.kind === 'audio' ? (it.offset ?? 0) : 0
       try {
         if (it.kind === 'audio' && it.loop) {
@@ -1510,9 +1542,11 @@ export default function Wme() {
     const up = () => {
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', up)
+      window.removeEventListener('pointercancel', up)
     }
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', up)
+    window.addEventListener('pointercancel', up)
   }
 
   // ---------- プレビュー上のドラッグ配置 ----------
@@ -1589,9 +1623,11 @@ export default function Wme() {
           canvasDragRef.current = null
           window.removeEventListener('pointermove', move)
           window.removeEventListener('pointerup', up)
+      window.removeEventListener('pointercancel', up)
         }
         window.addEventListener('pointermove', move)
         window.addEventListener('pointerup', up)
+    window.addEventListener('pointercancel', up)
         return
       }
     }
@@ -1635,9 +1671,11 @@ export default function Wme() {
       dragRef.current = null
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', up)
+      window.removeEventListener('pointercancel', up)
     }
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', up)
+    window.addEventListener('pointercancel', up)
   }
 
   const fmt = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}.${Math.floor((s % 1) * 10)}`
@@ -1714,10 +1752,12 @@ export default function Wme() {
     const up = () => {
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', up)
+      window.removeEventListener('pointercancel', up)
       if (!moved) setTime(it.start + origT)
     }
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', up)
+    window.addEventListener('pointercancel', up)
   }
   const kfEditorNode = (
     <div className="card wme-kf">
@@ -1754,11 +1794,12 @@ export default function Wme() {
   )
 
   const previewNode = (
-        <div className="wme-preview">
+        <div className="wme-preview" ref={previewRef}>
           <canvas key={renderEngine} ref={canvasRef} width={FW} height={FH} className="wme-canvas" onPointerDown={onCanvasPointerDown} />
           <div className="wme-transport">
-            <button className="button btn" onClick={() => setTime(0)}>⏮</button>
-            <button className="button btn accent" onClick={() => { if (time >= duration) setTime(0); setPlaying(!playing) }}>{playing ? '⏸ 一時停止' : '▶ 再生'}</button>
+            <button className="button btn wme-transport-btn" onClick={() => setTime(0)}>⏮</button>
+            <button className="button btn accent wme-play" onClick={() => { if (time >= duration) setTime(0); setPlaying(!playing) }}>{playing ? '⏸' : '▶'}<span className="wme-play-lb">{playing ? ' 一時停止' : ' 再生'}</span></button>
+            <button className="button btn wme-transport-btn" onClick={() => { const el = previewRef.current; if (!el) return; if (document.fullscreenElement) void document.exitFullscreen(); else void el.requestFullscreen?.() }}>⛶</button>
             <span className="wme-time">{fmt(time)} / {fmt(duration)}</span>
             <input type="range" min={0} max={duration} step={0.05} value={time} onChange={(e) => { setPlaying(false); setTime(Number(e.target.value)) }} className="wme-seek" />
           </div>
@@ -1876,15 +1917,23 @@ export default function Wme() {
         ) : previewNode}
         {popContainer && createPortal(previewNode, popContainer)}
 
-        <div className="wme-props">
+        <div className={selected ? "wme-props has-sel" : "wme-props"}>
           {selected ? (
             <>
               <div className="wme-props-title">{KIND_LABEL[selected.kind]}アイテム
-                <button className="button btn danger" onClick={() => deleteItem(selected.id)}>削除</button>
+                <span className="wme-props-actions">
+                  <button className="button btn" onClick={() => setSelectedId(null)}>✕ 閉じる</button>
+                  <button className="button btn danger" onClick={() => deleteItem(selected.id)}>削除</button>
+                </span>
               </div>
               <label>開始（秒）<NumField min={0} step={0.1} value={selected.start} onCommit={(n) => patchItem(selected.id, { start: n })} /></label>
               <label>長さ（秒）<NumField min={0.5} step={0.1} value={selected.length} onCommit={(n) => patchItem(selected.id, { length: n })} /></label>
-              <button className="button btn" onClick={() => splitItem(selected)}>✂ 再生位置で分割</button>
+              <div className="wme-genrow">
+                <button className="button btn" onClick={() => splitItem(selected)}>✂ 再生位置で分割</button>
+                <button className="button btn" onClick={() => duplicateItem(selected)}>📄 複製</button>
+                <button className="button btn" onClick={() => { clipboardRef.current = JSON.parse(JSON.stringify(selected)) as YmmItem; setStatusMsg('コピーしました') }}>📋 コピー</button>
+                <button className="button btn" onClick={() => pasteItem()}>📥 貼り付け</button>
+              </div>
               <label>レイヤー
                 <select className="select-input" value={selected.layer} onChange={(e) => patchItem(selected.id, { layer: Number(e.target.value) })}>
                   {Array.from({ length: LAYERS }, (_, i) => <option key={i} value={i}>{i}</option>)}
@@ -2052,6 +2101,8 @@ export default function Wme() {
                   <label className="button btn wme-filelabel" htmlFor="wme-file-audio" onClick={() => { pendingRef.current = { mode: 'replace', itemId: selected.id } }}>🎵 音声ファイル（BGM）を読み込む</label>
                   <label>名前<input type="text" value={selected.name} onChange={(e) => patchItem(selected.id, { name: e.target.value })} /></label>
                   <label>音量（0〜1）<NumField min={0} max={1} step={0.05} value={selected.volume} onCommit={(n) => patchItem(selected.id, { volume: n })} /></label>
+                  <label>フェードイン（秒）<NumField min={0} step={0.1} value={selected.fadeIn ?? 0} onCommit={(n) => patchItem(selected.id, { fadeIn: n })} /></label>
+                  <label>フェードアウト（秒）<NumField min={0} step={0.1} value={selected.fadeOut ?? 0} onCommit={(n) => patchItem(selected.id, { fadeOut: n })} /></label>
                   <label className="wme-check"><input type="checkbox" checked={selected.loop} onChange={(e) => patchItem(selected.id, { loop: e.target.checked })} /> ループ再生</label>
                 </>
               )}
@@ -2119,14 +2170,14 @@ export default function Wme() {
 
       <div className="tabbar wme-toolbar wme-addbar">
         {(Object.keys(KIND_LABEL) as YmmItem['kind'][]).map((k) => (
-          <button key={k} className="button btn" onClick={() => addItem(k)}>＋{KIND_LABEL[k]}</button>
+          <button key={k} className="button btn wme-tool" onClick={() => addItem(k)}><span className="wme-tool-ic">{KIND_ICON[k]}</span><span className="wme-tool-lb">{KIND_LABEL[k]}</span></button>
         ))}
-        <button className="button btn" onClick={openImport}>📄 セリフ取込</button>
-        <span className="wme-addmat">素材から追加：
-          <label className="button btn wme-filelabel" htmlFor="wme-file-psd" onClick={() => { pendingRef.current = { mode: 'add', kind: 'chara' } }}>PSD立ち絵</label>
-          <label className="button btn wme-filelabel" htmlFor="wme-file-img" onClick={() => { pendingRef.current = { mode: 'add', kind: 'chara' } }}>画像立ち絵</label>
-          <label className="button btn wme-filelabel" htmlFor="wme-file-img" onClick={() => { pendingRef.current = { mode: 'add', kind: 'image' } }}>画像</label>
-          <label className="button btn wme-filelabel" htmlFor="wme-file-audio" onClick={() => { pendingRef.current = { mode: 'add', kind: 'audio' } }}>BGM</label>
+        <button className="button btn wme-tool" onClick={openImport}><span className="wme-tool-ic">📄</span><span className="wme-tool-lb">セリフ取込</span></button>
+        <span className="wme-addmat"><span className="wme-addmat-lb">素材から追加：</span>
+          <label className="button btn wme-filelabel wme-tool" htmlFor="wme-file-psd" onClick={() => { pendingRef.current = { mode: 'add', kind: 'chara' } }}><span className="wme-tool-ic">🎭</span><span className="wme-tool-lb">PSD立ち絵</span></label>
+          <label className="button btn wme-filelabel wme-tool" htmlFor="wme-file-img" onClick={() => { pendingRef.current = { mode: 'add', kind: 'chara' } }}><span className="wme-tool-ic">🧍</span><span className="wme-tool-lb">画像立ち絵</span></label>
+          <label className="button btn wme-filelabel wme-tool" htmlFor="wme-file-img" onClick={() => { pendingRef.current = { mode: 'add', kind: 'image' } }}><span className="wme-tool-ic">🖼</span><span className="wme-tool-lb">画像</span></label>
+          <label className="button btn wme-filelabel wme-tool" htmlFor="wme-file-audio" onClick={() => { pendingRef.current = { mode: 'add', kind: 'audio' } }}><span className="wme-tool-ic">🎵</span><span className="wme-tool-lb">BGM</span></label>
         </span>
         <span className="wme-zoom">ズーム
           <input type="range" className="range" min={24} max={160} value={pxPerSec} onChange={(e) => setPxPerSec(Number(e.target.value))} />

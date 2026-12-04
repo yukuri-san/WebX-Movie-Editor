@@ -359,3 +359,61 @@ body {
 
 .wme-engine-pick { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; color: var(--wme-sub); white-space: nowrap; }
 .wme-engine-pick select { min-height: 32px; padding: 4px 22px 4px 8px; font-size: 12.5px; }
+
+/* ===== 操作性まわり（全画面共通） ===== */
+.wme-root { overscroll-behavior: none; }
+.wme-canvas { touch-action: pan-y; }
+.wme-item { touch-action: pan-y; }
+.wme-item-resize { touch-action: none; }
+.wmea-kfmark { touch-action: pan-y; }
+.wme-ruler { touch-action: pan-y; }
+.wme-bez-svg { touch-action: none; }
+.wme-tool { display: inline-flex; align-items: center; gap: 6px; }
+.wme-tool-ic { font-size: 15px; line-height: 1; }
+.wme-props-actions { display: inline-flex; gap: 6px; margin-left: auto; }
+.wme-props-title { display: flex; align-items: center; gap: 8px; }
+.wme-preview:fullscreen { background: #000; border-radius: 0; display: flex; flex-direction: column; justify-content: center; padding: 10px; }
+.wme-preview:fullscreen .wme-canvas { max-height: 84vh; width: 100%; }
+.wme-preview:fullscreen .wme-transport { background: rgba(24, 24, 30, .88); border-radius: 12px; padding: 6px 10px; }
+.wme-preview:fullscreen .hint { color: #cfd3da; }
+
+/* ===== スマホ縦画面：KineMaster風レイアウト＋最適化 ===== */
+@media (max-width: 900px) {
+  .wme-root { padding-bottom: calc(92px + env(safe-area-inset-bottom)); }
+  .wme-head { flex-wrap: wrap; overflow: visible; }
+  .wme-menubar { flex-wrap: wrap; overflow: visible; }
+  .wme-preview { box-shadow: 0 8px 22px rgba(20, 24, 40, .20); }
+  /* 再生操作：丸ボタン＋シークは専用行 */
+  .wme-transport { flex-wrap: wrap; row-gap: 2px; }
+  .wme-play { width: 48px; height: 48px; min-height: 48px; border-radius: 50%; padding: 0; font-size: 17px; justify-content: center; }
+  .wme-play-lb { display: none; }
+  .wme-transport-btn { width: 42px; height: 42px; min-height: 42px; border-radius: 50%; padding: 0; justify-content: center; }
+  .wme-seek { flex: 1 1 100%; order: 5; height: 30px; }
+  .wme-time { font-size: 13px; }
+  /* 追加バー：丸アイコン＋ラベルのツール列 */
+  .wme-addbar { gap: 2px; padding: 6px 8px calc(6px + env(safe-area-inset-bottom)); align-items: flex-start; }
+  .wme-addbar .wme-tool { flex-direction: column; gap: 3px; min-width: 57px; min-height: 0; padding: 3px 4px; background: transparent; border-radius: 12px; }
+  .wme-addbar .wme-tool-ic { width: 42px; height: 42px; border-radius: 50%; background: var(--wme-grouped); display: flex; align-items: center; justify-content: center; font-size: 19px; }
+  .wme-addbar .wme-tool-lb { font-size: 10px; font-weight: 600; color: var(--wme-sub); white-space: nowrap; }
+  .wme-addbar .wme-tool:active .wme-tool-ic { background: #e3e6ee; }
+  .wme-addmat { display: contents; }
+  .wme-addmat-lb { display: none; }
+  .wme-addbar .wme-zoom, .wme-addbar .wme-snap { align-self: center; }
+  /* プロパティ：選択中はボトムシート */
+  .wme-props.has-sel {
+    position: fixed; left: 8px; right: 8px; z-index: 85;
+    bottom: calc(92px + env(safe-area-inset-bottom));
+    max-height: 48dvh; overflow-y: auto; overscroll-behavior: contain;
+    border-radius: 20px; box-shadow: 0 -10px 34px rgba(20, 24, 40, .28);
+    padding-top: 20px;
+  }
+  .wme-props.has-sel::before {
+    content: ''; position: absolute; top: 7px; left: 50%; transform: translateX(-50%);
+    width: 42px; height: 5px; border-radius: 3px; background: var(--wme-hair2);
+  }
+  /* タイムライン：指で掴みやすい寸法 */
+  .wme-track { height: 52px; }
+  .wme-item { height: 40px; top: 6px; }
+  .wme-item-resize { width: 30px; }
+  .wme-props input[type="number"], .wme-props input[type="text"] { min-height: 40px; }
+}
