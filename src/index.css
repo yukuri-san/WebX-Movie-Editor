@@ -340,3 +340,22 @@ body {
 @media print {
   .sa-header, .wme-menubar, .wme-toolbar, .wme-transport { display: none !important; }
 }
+
+/* ===== Onsen UI コンポーネント調整 ===== */
+.sa-ver { color: var(--wme-sub); font-size: 12.5px; }
+.wme-seg-group { display: flex; align-items: center; gap: 6px; }
+.wme-seg-label { font-size: 12.5px; font-weight: 600; color: var(--wme-sub); white-space: nowrap; }
+.wme-segment { height: 34px; }
+.wme-segment .segment__button { display: block; height: 34px; line-height: 34px; padding: 0 10px; font-size: 13px; }
+.wme-export-progress { flex: 1 1 120px; min-width: 100px; align-self: center; }
+.wme-num.text-input { border-bottom: none; }
+.wme-kf.card { margin: 4px 0 8px; padding: 10px 12px; border-radius: 14px; box-shadow: none; border: 1px solid var(--wme-hair2); background: var(--wme-grouped); }
+.wme-ctxlist { margin: 0; padding: 0; border-radius: inherit; }
+.wme-ctxlist .list-item { padding: 0; min-height: 0; }
+.wme-ctxbtn { display: block; width: 100%; text-align: left; padding: 11px 14px; font-size: 14px; color: var(--wme-text); background: transparent; }
+@media (min-width: 901px) {
+  .wme-addbar.tabbar { position: relative; height: auto; top: auto; }
+}
+
+.wme-engine-pick { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; color: var(--wme-sub); white-space: nowrap; }
+.wme-engine-pick select { min-height: 32px; padding: 4px 22px 4px 8px; font-size: 12.5px; }

@@ -1,4 +1,4 @@
-// スタンドアロン版の通知（WebX版 notifyOs と同じ呼び出し口。簡易トースト表示）
+// アプリ内通知（簡易トースト表示）
 export function notifyOs(text: string, _app?: string): void {
   try {
     const el = document.createElement('div')

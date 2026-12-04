@@ -34,7 +34,7 @@ export default function App() {
           <span className="sa-subtitle">モーショングラフィックス動画編集</span>
         </div>
         <div className="toolbar__right sa-head-side">
-          <a className="toolbar-button sa-weblink" href="https://yukuri-san.github.io/UniversalOffice/" target="_blank" rel="noreferrer">WebX</a>
+          <span className="toolbar-button sa-ver">v1.1.0</span>
         </div>
       </header>
       <div className="sa-main">
