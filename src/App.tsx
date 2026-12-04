@@ -25,11 +25,17 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: string |
 export default function App() {
   return (
     <div className="sa-shell">
-      <header className="sa-header">
-        <b>WME</b>
-        <span>WebX Movie Editor（スタンドアロン版）</span>
-        <span style={{ flex: 1 }} />
-        <a href="https://yukuri-san.github.io/UniversalOffice/" target="_blank" rel="noreferrer">WebX を開く</a>
+      <header className="toolbar sa-header">
+        <div className="toolbar__left sa-head-side">
+          <span className="sa-logo" aria-hidden="true">🎞</span>
+        </div>
+        <div className="toolbar__center sa-title">
+          WME-Animator
+          <span className="sa-subtitle">モーショングラフィックス動画編集</span>
+        </div>
+        <div className="toolbar__right sa-head-side">
+          <a className="toolbar-button sa-weblink" href="https://yukuri-san.github.io/UniversalOffice/" target="_blank" rel="noreferrer">WebX</a>
+        </div>
       </header>
       <div className="sa-main">
         <ErrorBoundary>

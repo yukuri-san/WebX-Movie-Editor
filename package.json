@@ -1,7 +1,7 @@
 {
-  "name": "webx-movie-editor",
+  "name": "wme-animator",
   "private": true,
-  "version": "1.2.0",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -13,6 +13,7 @@
     "ag-psd": "^34.2.2",
     "idb-keyval": "^6.3.0",
     "mp4-muxer": "^5.2.2",
+    "onsenui": "^2.12.9",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },
@@ -22,5 +23,6 @@
     "@vitejs/plugin-react": "^4.3.4",
     "typescript": "^5.7.2",
     "vite": "^6.0.7"
-  }
+  },
+  "description": "WME-Animator — ブラウザで動くモーショングラフィックス特化の動画編集アプリ（ベジェ曲線・中間点・カメラ制御・映像エフェクト・MP4書き出し）"
 }

@@ -149,6 +149,8 @@ export interface YmmCharaItem extends YmmItemBase {
   z?: number // 奥行き（0=そのまま、+で手前・大きく、-で奥・小さく）
   rot?: number // 回転（度）
   opacity?: number // 0..1（未指定は1）
+  fadeIn?: number // フェードイン秒数（0/未指定はなし）
+  fadeOut?: number // フェードアウト秒数（0/未指定はなし）
   effects?: YmmEffect[]
   expression: string // 表情プリセット名
   lipSync: boolean // セリフ中に口パクするか
@@ -171,6 +173,8 @@ export interface YmmImageItem extends YmmItemBase {
   z?: number // 奥行き
   rot?: number // 回転（度）
   opacity: number // 0..1
+  fadeIn?: number
+  fadeOut?: number
   effects?: YmmEffect[]
   keyframes?: YmmKeyframe[]
 }
@@ -233,6 +237,9 @@ export interface YmmTextItem extends YmmItemBase {
   z?: number // 奥行き
   rot?: number // 回転（度）
   opacity?: number // 0..1（未指定は1）
+  fadeIn?: number
+  fadeOut?: number
+  typewriter?: boolean // 1文字ずつ表示（タイプライター）
   effects?: YmmEffect[]
   keyframes?: YmmKeyframe[]
 }
