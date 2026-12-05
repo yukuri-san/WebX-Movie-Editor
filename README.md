@@ -36,6 +36,8 @@
 ## 技術メモ
 
 - React + TypeScript + Vite、UI は Onsen UI（iOSテーマ）を採用
+- 横画面では左サイドバー（ツールボックス）付きの3ペイン専用レイアウト、縦画面ではドロワー＋KineMaster風ドックに自動で切り替わります
+- 音声アイテムには波形を表示します。MP4のほかにアニメーションGIF書き出し（20秒まで・音声なし、gif.jsをCDNから動的読込）にも対応します
 - 書き出し: WebCodecs + mp4-muxer（フォールバック: MediaRecorder）
 - PSD: ag-psd
 

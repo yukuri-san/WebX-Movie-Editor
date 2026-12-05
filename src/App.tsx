@@ -34,7 +34,7 @@ export default function App() {
           <span className="sa-subtitle">モーショングラフィックス動画編集</span>
         </div>
         <div className="toolbar__right sa-head-side">
-          <span className="toolbar-button sa-ver">v1.2.0</span>
+          <span className="toolbar-button sa-ver">v1.3.0</span>
         </div>
       </header>
       <div className="sa-main">

@@ -11,6 +11,7 @@ import { notifyOs } from '../lib/notify'
 import { GlRenderer } from '../lib/glRenderer'
 import { GpuRenderer } from '../lib/gpuRenderer'
 import { loadFfmpeg, resetFfmpeg, encodeWav } from '../lib/ffmpeg'
+import { loadGifCtor, loadGifWorkerUrl } from '../lib/gif'
 
 // WME-Animator（スタンドアロン版）— アニメーション／モーショングラフィックス特化の動画編集アプリ。
 // 描画は drawWmeFrame に集約し、プレビューと書き出しで同じ関数を使う。
@@ -304,6 +305,55 @@ function mp4AudioSampleCount(buf: ArrayBuffer): number {
  * 数値入力：入力中はクランプせず、フォーカスが外れたときに範囲へ収める。
  * （入力のたびにクランプすると「120」と打てず「200」になる等の事故が起きるため）
  */
+
+// ---------- 音声アイテムの波形（タイムライン表示用） ----------
+const waveCache = new Map<string, Float32Array>()
+async function computePeaks(key: string): Promise<Float32Array | null> {
+  const hit = waveCache.get(key)
+  if (hit) return hit
+  try {
+    const data = await idbGet(key, assetStore) as ArrayBuffer | undefined
+    if (!data) return null
+    const off = new OfflineAudioContext(1, 1, 44100)
+    const buf = await off.decodeAudioData(data.slice(0))
+    const ch = buf.getChannelData(0)
+    const N = 240
+    const peaks = new Float32Array(N)
+    const step = Math.max(1, Math.floor(ch.length / N))
+    for (let i = 0; i < N; i++) {
+      let m = 0
+      const s = i * step
+      for (let j = 0; j < step; j += 16) { const v = Math.abs(ch[s + j] ?? 0); if (v > m) m = v }
+      peaks[i] = m
+    }
+    waveCache.set(key, peaks)
+    return peaks
+  } catch { return null }
+}
+function WavePeaks({ assetKey }: { assetKey: string }) {
+  const ref = useRef<HTMLCanvasElement>(null)
+  useEffect(() => {
+    let dead = false
+    void computePeaks(assetKey).then((peaks) => {
+      const cv = ref.current
+      if (dead || !cv || !peaks) return
+      const w = cv.clientWidth || 120, h = cv.clientHeight || 30
+      if (cv.width !== w * 2) { cv.width = w * 2; cv.height = h * 2 }
+      const ctx = cv.getContext('2d')
+      if (!ctx) return
+      ctx.clearRect(0, 0, cv.width, cv.height)
+      ctx.fillStyle = 'rgba(255,255,255,.75)'
+      const n = peaks.length, bw = cv.width / n
+      for (let i = 0; i < n; i++) {
+        const bh = Math.max(2, peaks[i] * cv.height * 0.92)
+        ctx.fillRect(i * bw + 0.5, (cv.height - bh) / 2, Math.max(1, bw - 1), bh)
+      }
+    })
+    return () => { dead = true }
+  }, [assetKey])
+  return <canvas ref={ref} className="wme-wave" aria-hidden="true" />
+}
+
 function NumField({ value, min, max, step, onCommit }: {
   value: number
   min?: number
@@ -397,6 +447,7 @@ export default function Wme() {
   const [pxPerSec, setPxPerSec] = useState(64)
   const [helpOpen, setHelpOpen] = useState(false)
   const [snap, setSnap] = useState(true)
+  const [sideOpen, setSideOpen] = useState(false)
   const clipboardRef = useRef<YmmItem | null>(null)
   const [statusMsg, setStatusMsg] = useState('')
   const [assetTick, setAssetTick] = useState(0)
@@ -1460,6 +1511,59 @@ export default function Wme() {
   }
 
   // ---------- MP4書き出し（FFmpeg.wasm） ----------
+  const exportGif = async () => {
+    if (duration > 20) { setStatusMsg('GIFは20秒までのクリップ向けです（範囲を短くしてください）'); return }
+    setExporting(0)
+    exportCancelRef.current = false
+    setStatusMsg('GIFライブラリを読み込んでいます…')
+    try {
+      const [GIF, workerScript] = await Promise.all([loadGifCtor(), loadGifWorkerUrl()])
+      for (const it of project.items) {
+        if (it.kind === 'chara') {
+          if (it.isPsd) await ensurePsd(it.psdKey ?? it.assetKey)
+          else await ensureImage(it.assetKey)
+          for (const v of it.variants ?? []) await ensureImage(v.assetKey)
+        } else if (it.kind === 'image') await ensureImage(it.assetKey)
+      }
+      const gw = Math.min(FW, 480)
+      const gh = Math.round(FH * (gw / FW))
+      const { cv, engine: gifEngine } = await prepEngineCanvas(FW, FH)
+      const frame = document.createElement('canvas')
+      frame.width = gw; frame.height = gh
+      const fctx = frame.getContext('2d')
+      if (!fctx) throw new Error('canvas')
+      const gif = new GIF({ workers: 2, quality: 12, width: gw, height: gh, workerScript, background: '#101014', dither: false })
+      const fps = 12
+      const total = Math.max(1, Math.round(duration * fps))
+      for (let i = 0; i < total; i++) {
+        if (exportCancelRef.current) { setStatusMsg('書き出しを中止しました'); return }
+        if (!drawWithEngine(cv, project, i / fps, gifEngine)) throw new Error('フレーム描画に失敗しました')
+        fctx.drawImage(cv, 0, 0, gw, gh)
+        gif.addFrame(fctx, { copy: true, delay: Math.round(1000 / fps) })
+        if (i % 4 === 0) setExporting((i / total) * 0.8)
+      }
+      setStatusMsg('GIFを生成中…')
+      const blob = await new Promise<Blob>((resolve, reject) => {
+        gif.on('progress', (p: number) => setExporting(0.8 + p * 0.2))
+        gif.on('finished', (b: Blob) => resolve(b))
+        gif.on('abort', () => reject(new Error('GIF生成が中断されました')))
+        gif.render()
+      })
+      const a = document.createElement('a')
+      a.href = URL.createObjectURL(blob)
+      a.download = `${project.name || 'wme'}.gif`
+      a.click()
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000)
+      setStatusMsg('GIFを書き出しました（音声は含まれません）')
+      notifyOs('GIFを書き出しました', 'wme')
+    } catch (e) {
+      if (exportCancelRef.current) setStatusMsg('書き出しを中止しました')
+      else setStatusMsg(e instanceof Error && e.message ? `GIF書き出しに失敗：${e.message}` : 'GIF書き出しに失敗しました')
+    } finally {
+      setExporting(null)
+    }
+  }
+
   const exportViaFfmpeg = async () => {
     if (duration > 90) { setStatusMsg('FFmpeg版は90秒までの動画向けです（長い動画は従来版で書き出してください）'); return }
     setExporting(0)
@@ -1835,6 +1939,86 @@ export default function Wme() {
 
   return (
     <div className="wme-root" onClick={() => setItemCtx(null)} onDragOver={(e) => { e.preventDefault() }} onDrop={(e) => { e.preventDefault(); const files = Array.from(e.dataTransfer.files); if (files.length === 0) return; void (async () => { for (const f of files) { const isAudio = f.type.startsWith('audio/') || /\.(mp3|wav|m4a|aac|ogg|opus|flac)$/i.test(f.name); pendingRef.current = { mode: 'add', kind: isAudio ? 'audio' : 'chara' }; await onFileChosen(f) } })() }}>
+      {sideOpen && <div className="wme-side-backdrop" onClick={() => setSideOpen(false)} />}
+      <aside className={`wme-sidebar${sideOpen ? ' open' : ''}`}>
+        <div className="wme-side-head"><span>🧰 ツールボックス</span><button className="button btn wme-side-close" onClick={() => setSideOpen(false)}>✕</button></div>
+        <ul className="list wme-side-list">
+          <li className="list-header">アイテムを追加</li>
+          {(Object.keys(KIND_LABEL) as YmmItem['kind'][]).map((k) => (
+            <li key={k} className="list-item list-item--tappable" onClick={() => { addItem(k); setSideOpen(false) }}>
+              <div className="list-item__left wme-side-ic">{KIND_ICON[k]}</div>
+              <div className="list-item__center">{KIND_LABEL[k]}を追加</div>
+            </li>
+          ))}
+          <li className="list-item list-item--tappable" onClick={() => { openImport(); setSideOpen(false) }}>
+            <div className="list-item__left wme-side-ic">📄</div>
+            <div className="list-item__center">セリフを取り込む（CSV/TXT）</div>
+          </li>
+          <li className="list-header">素材から追加</li>
+          <label className="list-item list-item--tappable" htmlFor="wme-file-psd" onClick={() => { pendingRef.current = { mode: 'add', kind: 'chara' } }}>
+            <div className="list-item__left wme-side-ic">🎭</div>
+            <div className="list-item__center">PSD立ち絵</div>
+          </label>
+          <label className="list-item list-item--tappable" htmlFor="wme-file-img" onClick={() => { pendingRef.current = { mode: 'add', kind: 'chara' } }}>
+            <div className="list-item__left wme-side-ic">🧍</div>
+            <div className="list-item__center">画像立ち絵</div>
+          </label>
+          <label className="list-item list-item--tappable" htmlFor="wme-file-img" onClick={() => { pendingRef.current = { mode: 'add', kind: 'image' } }}>
+            <div className="list-item__left wme-side-ic">🖼</div>
+            <div className="list-item__center">画像</div>
+          </label>
+          <label className="list-item list-item--tappable" htmlFor="wme-file-audio" onClick={() => { pendingRef.current = { mode: 'add', kind: 'audio' } }}>
+            <div className="list-item__left wme-side-ic">🎵</div>
+            <div className="list-item__center">BGM・音声</div>
+          </label>
+          <li className="list-header">プロジェクト</li>
+          <label className="list-item list-item--tappable" htmlFor="wme-json-open">
+            <div className="list-item__left wme-side-ic">📁</div>
+            <div className="list-item__center">プロジェクトを開く（JSON）</div>
+          </label>
+          <li className="list-item list-item--tappable" onClick={exportProjectJson}>
+            <div className="list-item__left wme-side-ic">💾</div>
+            <div className="list-item__center">プロジェクトを保存（JSON）</div>
+          </li>
+          <li className="list-item list-item--tappable" onClick={() => { setCharaEditId(project.charas[0]?.id ?? ''); setCharaModalOpen(true); setSideOpen(false) }}>
+            <div className="list-item__left wme-side-ic">👥</div>
+            <div className="list-item__center">キャラ設定</div>
+          </li>
+          <li className="list-item list-item--tappable" onClick={() => { loadSample(); setSideOpen(false) }}>
+            <div className="list-item__left wme-side-ic">🎬</div>
+            <div className="list-item__center">サンプルプロジェクト</div>
+          </li>
+          <li className="list-item list-item--tappable" onClick={() => { setHelpOpen(true); setSideOpen(false) }}>
+            <div className="list-item__left wme-side-ic">？</div>
+            <div className="list-item__center">使い方</div>
+          </li>
+          <li className="list-header">編集設定</li>
+          <li className="list-item">
+            <div className="list-item__center">描画エンジン</div>
+            <div className="list-item__right">
+              <select className="select-input" value={renderEngine} onChange={(e) => setRenderEngine(e.target.value as RenderEngine)}>
+                <option value="legacy">従来版</option>
+                <option value="webgl">WebGL</option>
+                <option value="webgpu">WebGPU（試験的）</option>
+              </select>
+            </div>
+          </li>
+          <li className="list-item">
+            <div className="list-item__center">出力エンジン</div>
+            <div className="list-item__right">
+              <select className="select-input" value={exportEngine} onChange={(e) => setExportEngine(e.target.value as ExportEngine)}>
+                <option value="webcodecs">従来版</option>
+                <option value="ffmpeg">FFmpeg</option>
+              </select>
+            </div>
+          </li>
+          <li className="list-item">
+            <div className="list-item__center">タイムラインのスナップ</div>
+            <div className="list-item__right"><label className="switch"><input type="checkbox" className="switch__input" checked={snap} onChange={(e) => setSnap(e.target.checked)} /><span className="switch__toggle"><span className="switch__handle"><span className="switch__touch"></span></span></span></label></div>
+          </li>
+        </ul>
+      </aside>
+      <button className="fab wme-fab" aria-label="ツールボックスを開く" onClick={(e) => { e.stopPropagation(); setSideOpen(true) }}>☰</button>
       <div className="wme-menubar">
         <label className="button btn wme-filelabel" htmlFor="wme-json-open">📁 開く</label>
         <input id="wme-json-open" type="file" accept=".json" style={{ display: 'none' }} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void importProjectJson(f) }} />
@@ -1900,7 +2084,7 @@ export default function Wme() {
         <span className="wme-res">{FW}×{FH} / {project.settings.fps}fps</span>
         <button className="button btn" onClick={() => { if (confirm('プロジェクトを初期化しますか？')) { setProject(createProject()); setSelectedId(null); setTime(0) } }}>新規</button>
         {exporting === null
-          ? <button className="button button--cta btn accent" onClick={() => void exportMp4()}>🎞 MP4書き出し</button>
+          ? <><button className="button button--cta btn accent" onClick={() => void exportMp4()}>🎞 MP4書き出し</button><button className="button btn" onClick={() => void exportGif()} title="アニメーションGIFで書き出し（20秒まで・音声なし）">🖼 GIF</button></>
           : <button className="button btn danger" onClick={() => { exportCancelRef.current = true; if (exportEngine === 'ffmpeg') resetFfmpeg() }}>書き出し中 {Math.round(exporting * 100)}%（中止）</button>}
         {exporting !== null && (
           <div className="progress-bar wme-export-progress"><div className="progress-bar__primary" style={{ width: `${Math.round(exporting * 100)}%` }} /></div>
@@ -2204,6 +2388,7 @@ export default function Wme() {
                 onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setSelectedId(it.id); setItemCtx({ x: e.clientX, y: e.clientY, id: it.id }) }}
                 onClick={(e) => e.stopPropagation()}
               >
+                {it.kind === 'audio' && <WavePeaks assetKey={it.assetKey} />}
                 <span className="wme-item-label" style={(it.kind === 'serif' || it.kind === 'chara') ? { color: textOnColor(project.charas.find((c) => c.id === it.charId)?.color ?? '#888888') } : undefined}>{it.kind === 'serif' || it.kind === 'text' ? it.text : it.kind === 'audio' ? it.name : KIND_LABEL[it.kind]}</span>
                 <span className="wme-item-resize" onPointerDown={(e) => onItemPointerDown(e, it, 'resize')} />
                 {(it as YmmCharaItem).keyframes?.map((k) => (
